@@ -61,7 +61,7 @@ R"RAW(Accessor to the pair-copula collection.
 
 Returns
 -------
-copulas : :class:`~openturns.Collection` of :class:`~openturns.Distribution`
+copulas : sequence of :class:`~openturns.Distribution`
     The pair-copulas stored in tree-by-tree order.
 )RAW"
 
@@ -83,8 +83,8 @@ Arcs must be added tree-by-tree in D-vine order:
 - The next ``d - 2`` arcs define the second tree (gap-2 pairs).
 - Continue until the single last arc connects the first and last variable.
 
-Example
--------
+Examples
+--------
 >>> import openturns as ot
 >>> import otvine
 >>> copula = otvine.VineCopula(3)

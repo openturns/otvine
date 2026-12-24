@@ -29,7 +29,9 @@ macro (ot_check_test TESTNAME)
 endmacro ()
 
 
-ot_check_test (VineCopulaFactory_std IGNOREOUT)
+if (OTVINE_HAVE_VINECOPULIB)
+  ot_check_test (VineCopulaFactory_std IGNOREOUT)
+endif ()
 
 
 add_custom_target ( cppcheck COMMAND ${CMAKE_CTEST_COMMAND} -R "^cppcheck_"

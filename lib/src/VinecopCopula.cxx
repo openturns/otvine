@@ -19,6 +19,9 @@
  *
  */
 #include "otvine/VinecopCopula.hxx"
+#include "otvine/otvineconf.hxx"
+
+#ifdef OTVINE_HAVE_VINECOPULIB
 #include <openturns/PersistentObjectFactory.hxx>
 #include <openturns/SpecFunc.hxx>
 #include <openturns/Distribution.hxx>
@@ -261,3 +264,5 @@ void VinecopCopula::load(Advocate & adv)
 
 
 } /* namespace OTVINE */
+
+#endif /* OTVINE_HAVE_VINECOPULIB */

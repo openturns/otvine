@@ -1,0 +1,7 @@
+#ifndef OTVINE_CONF_HXX
+#define OTVINE_CONF_HXX
+
+/* Define to 1 if you have the `vinecopulib` library. */
+#cmakedefine OTVINE_HAVE_VINECOPULIB
+
+#endif // OTVINE_CONF_HXX
