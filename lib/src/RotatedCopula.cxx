@@ -22,8 +22,6 @@
 #include <openturns/PersistentObjectFactory.hxx>
 #include <openturns/SpecFunc.hxx>
 
-#include <vinecopulib.hpp>
-
 using namespace OT;
 
 namespace OTVINE

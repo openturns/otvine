@@ -19,6 +19,9 @@
  *
  */
 #include "otvine/VineCopulaFactory.hxx"
+#include "otvine/otvineconf.hxx"
+
+#ifdef OTVINE_HAVE_VINECOPULIB
 #include "otvine/TawnCopula.hxx"
 #include "otvine/RotatedCopula.hxx"
 #include "otvine/VinecopCopula.hxx"
@@ -175,3 +178,5 @@ void VineCopulaFactory::setAllowRotations(const OT::Bool allowRotations)
 }
 
 } /* namespace OTVINE */
+
+#endif /* OTVINE_HAVE_VINECOPULIB */

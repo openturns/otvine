@@ -36,8 +36,14 @@ macro (ot_add_python_module MODULENAME SOURCEFILE)
   set_target_properties (${module_target} PROPERTIES COMPILE_FLAGS "${SWIG_COMPILE_FLAGS}")
   set_target_properties (${module_target} PROPERTIES UNITY_BUILD OFF)
 
-  install (FILES ${CMAKE_CURRENT_BINARY_DIR}/${MODULENAME}.py
-           DESTINATION ${OTVINE_PYTHON_MODULE_PATH}/${PACKAGE_NAME})
+  if (CMAKE_VERSION VERSION_GREATER_EQUAL "4.5")
+    install (FILES ${CMAKE_CURRENT_BINARY_DIR}/${MODULENAME}.py
+             DESTINATION ${OTVINE_PYTHON_MODULE_PATH}/${PACKAGE_NAME}
+             BUILD_DEPENDS ${module_target})
+  else ()
+    install (FILES ${CMAKE_CURRENT_BINARY_DIR}/${MODULENAME}.py
+             DESTINATION ${OTVINE_PYTHON_MODULE_PATH}/${PACKAGE_NAME})
+  endif ()
   install (TARGETS ${module_target}
             LIBRARY DESTINATION ${OTVINE_PYTHON_MODULE_PATH}/${PACKAGE_NAME})
 
@@ -46,12 +52,17 @@ endmacro ()
 
 
 
+if (OTVINE_HAVE_VINECOPULIB)
+  list (APPEND CMAKE_SWIG_FLAGS "-DOTVINE_HAVE_VINECOPULIB")
+  set (OTVINE_SWIG_VINECOPULIB_FILES VinecopCopula.i VinecopCopula_doc.i
+                                     VineCopulaFactory.i VineCopulaFactory_doc.i)
+endif ()
+
 ot_add_python_module( ${PACKAGE_NAME} ${PACKAGE_NAME}_module.i
                       RotatedCopula.i RotatedCopula_doc.i
                       TawnCopula.i TawnCopula_doc.i
-                      VinecopCopula.i VinecopCopula_doc.i
                       VineCopula.i VineCopula_doc.i
-                      VineCopulaFactory.i VineCopulaFactory_doc.i
+                      ${OTVINE_SWIG_VINECOPULIB_FILES}
                     )
 
 

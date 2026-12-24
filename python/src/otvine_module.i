@@ -20,6 +20,8 @@
 %include otvine/otvineprivate.hxx
 %include RotatedCopula.i
 %include TawnCopula.i
-%include VinecopCopula.i
 %include VineCopula.i
+#ifdef OTVINE_HAVE_VINECOPULIB
+%include VinecopCopula.i
 %include VineCopulaFactory.i
+#endif
