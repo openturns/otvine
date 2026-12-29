@@ -22,6 +22,8 @@
 #ifndef OTVINE_OTVINE_HXX
 #define OTVINE_OTVINE_HXX
 
+#include "otvine/VineCopula.hxx"
+#include "otvine/VinecopCopula.hxx"
 #include "otvine/VineCopulaFactory.hxx"
 
 #endif // OTVINE_OTVINE_HXX

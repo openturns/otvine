@@ -254,12 +254,20 @@ String VinecopCopula::__repr__() const
 void VinecopCopula::save(Advocate & adv) const
 {
   DistributionImplementation::save(adv);
+  adv.saveAttribute("vinecopJson_",
+                    p_vinecop_.isNull() ? String() : String(p_vinecop_->to_json().dump()));
 }
 
 /* Method load() reloads the object from the StorageManager */
 void VinecopCopula::load(Advocate & adv)
 {
   DistributionImplementation::load(adv);
+  String vinecopJson;
+  adv.loadAttribute("vinecopJson_", vinecopJson);
+  if (vinecopJson.empty())
+    p_vinecop_ = Pointer<vinecopulib::Vinecop>();
+  else
+    p_vinecop_ = new vinecopulib::Vinecop(::nlohmann::json::parse(vinecopJson));
 }
 
 

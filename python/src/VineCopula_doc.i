@@ -13,11 +13,14 @@ Available methods: :meth:`computePDF`, :meth:`computeCDF`, :meth:`getRealization
 
 Parameters
 ----------
-arg : int or 2-tuple
-    If an integer, the dimension of the vine copula. Additional arcs are
-    added via :meth:`addArc`. If a tuple ``(matrix, copulas)``, the vine
-    is built directly from an R-vine matrix and a collection of bivariate
-    pair-copulas.
+dimension : int, optional
+    Dimension of the vine copula. Additional arcs are added via
+    :meth:`addArc`.
+matrix : :class:`~openturns.Matrix`, optional
+    R-vine matrix. Required with ``copulas``.
+copulas : sequence of :class:`~openturns.Distribution`, optional
+    Bivariate pair-copulas in tree-by-tree order. Required with
+    ``matrix``.
 
 Notes
 -----
