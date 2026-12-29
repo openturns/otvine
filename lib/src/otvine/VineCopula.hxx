@@ -73,6 +73,22 @@ public:
   using OT::DistributionImplementation::computeCDF;
   OT::Scalar computeCDF(const OT::Point & point) const override;
 
+  /** Sequential conditional quantities (efficient Rosenblatt form
+   *  when the conditioning order follows the vine path) */
+  using OT::DistributionImplementation::computeConditionalCDF;
+  OT::Scalar computeConditionalCDF(const OT::Scalar xj, const OT::Point & xcond) const override;
+  using OT::DistributionImplementation::computeConditionalQuantile;
+  OT::Scalar computeConditionalQuantile(const OT::Scalar p, const OT::Point & xcond) const override;
+  using OT::DistributionImplementation::computeSequentialConditionalPDF;
+  OT::Point computeSequentialConditionalPDF(const OT::Point & x) const override;
+  OT::Point computeSequentialConditionalPDF(const OT::Point & x, const OT::Indices & ordering) const override;
+  using OT::DistributionImplementation::computeSequentialConditionalCDF;
+  OT::Point computeSequentialConditionalCDF(const OT::Point & x) const override;
+  OT::Point computeSequentialConditionalCDF(const OT::Point & x, const OT::Indices & ordering) const override;
+  using OT::DistributionImplementation::computeSequentialConditionalQuantile;
+  OT::Point computeSequentialConditionalQuantile(const OT::Point & q) const override;
+  OT::Point computeSequentialConditionalQuantile(const OT::Point & q, const OT::Indices & ordering) const override;
+
   /** Parameters value accessors */
   void setParameter(const OT::Point & parameter) override;
   OT::Point getParameter() const override;
@@ -102,6 +118,7 @@ private:
   OT::Matrix matrix_;
   OT::PersistentCollection<OT::Distribution> copulaCollection_;
   std::vector<OT::Indices> arcBuffer_;
+  std::vector<OT::Bool> exchangeable_;
 
 }; /* class VineCopula */
 

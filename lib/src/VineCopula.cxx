@@ -19,6 +19,7 @@
  *
  */
 #include "otvine/VineCopula.hxx"
+#include "otvine/RotatedCopula.hxx"
 #include <openturns/PersistentObjectFactory.hxx>
 #include <openturns/SpecFunc.hxx>
 #include <openturns/RandomGenerator.hxx>
@@ -38,6 +39,43 @@ namespace OTVINE
 CLASSNAMEINIT(VineCopula);
 
 static Factory<VineCopula> Factory_VineCopula;
+
+namespace
+{
+
+// Whether the copula family is exchangeable by construction.
+// Unknown families are treated as non-exchangeable (safe default:
+// hfunc1 then uses the CDF-derivative form, valid for any copula).
+Bool isExchangeable(const Distribution & copula)
+{
+  const String name = copula.getImplementation()->getClassName();
+  if (name == "TawnCopula")
+  {
+    const Point parameter = copula.getParameter();
+    return parameter.getSize() == 3 && parameter[1] == parameter[2];
+  }
+  if (name == "RotatedCopula")
+  {
+    const RotatedCopula * p_rotated = dynamic_cast<const RotatedCopula *>(copula.getImplementation().get());
+    return p_rotated && (p_rotated->getRotation() % 180 == 0) && isExchangeable(p_rotated->getCopula());
+  }
+  return name == "AliMikhailHaqCopula" || name == "ClaytonCopula"
+      || name == "FarlieGumbelMorgensternCopula" || name == "FrankCopula"
+      || name == "GalambosCopula" || name == "GumbelCopula"
+      || name == "IndependentCopula" || name == "JoeCopula"
+      || name == "MinCopula" || name == "NormalCopula"
+      || name == "PlackettCopula" || name == "StudentCopula";
+}
+
+std::vector<Bool> exchangeableFlags(const PersistentCollection<Distribution> & collection)
+{
+  std::vector<Bool> flags(collection.getSize());
+  for (UnsignedInteger i = 0; i < collection.getSize(); ++i)
+    flags[i] = isExchangeable(collection[i]);
+  return flags;
+}
+
+} // anonymous namespace
 
 
 VineCopula::VineCopula()
@@ -84,6 +122,7 @@ VineCopula::VineCopula(const Matrix & matrix,
   computeRange();
   matrix_ = matrix;
   copulaCollection_ = copulaCollection;
+  exchangeable_ = exchangeableFlags(copulaCollection_);
 }
 
 VineCopula * VineCopula::clone() const
@@ -109,6 +148,7 @@ void VineCopula::addArc(const Indices & indices, const Distribution & distributi
   std::vector<Indices> savedArcBuffer = arcBuffer_;
   PersistentCollection<Distribution> savedCopulaCollection = copulaCollection_;
   Matrix savedMatrix = matrix_;
+  std::vector<Bool> savedExchangeable = exchangeable_;
   arcBuffer_.push_back(indices);
   copulaCollection_.add(distribution);
   try
@@ -120,6 +160,7 @@ void VineCopula::addArc(const Indices & indices, const Distribution & distributi
     arcBuffer_ = savedArcBuffer;
     copulaCollection_ = savedCopulaCollection;
     matrix_ = savedMatrix;
+    exchangeable_ = savedExchangeable;
     throw;
   }
 }
@@ -168,10 +209,13 @@ Scalar hfunc2_inv(const Distribution & copula, Scalar q, Scalar u)
 // conditional CDF of the second variable given the first, and there is
 // no transposed-copula facility; for a copula with uniform marginals
 // F(u | v) = dC(u, v)/dv, evaluated here by central difference.
-Scalar hfunc1(const Distribution & copula, Scalar u, Scalar v)
+// For an exchangeable copula the analytical conditional CDF applies.
+Scalar hfunc1(const Distribution & copula, Scalar u, Scalar v, const Bool exchangeable)
 {
   if (u <= 0.0) return 0.0;
   if (u >= 1.0) return 1.0;
+  if (exchangeable)
+    return copula.computeConditionalCDF(u, Point(1, v));
   const Scalar h = 1e-6;
   const Scalar v0 = std::max(0.0, v - h);
   const Scalar v1 = std::min(1.0, v + h);
@@ -227,20 +271,191 @@ std::vector<UnsignedInteger> getOrderFromMatrix(const Matrix & matrix)
   return order;
 }
 
-// Whether the copula is invariant under swapping its variables,
-// probed numerically on the CDF and PDF.
-Bool isExchangeable(const Distribution & copula)
+Bool exchangeableAt(const PersistentCollection<Distribution> & collection,
+                    const std::vector<Bool> & flags, const UnsignedInteger idx)
 {
-  const Point samples[] = {{0.2, 0.7}, {0.35, 0.6}, {0.8, 0.3}};
-  for (const Point & sample : samples)
-  {
-    const Point swapped({sample[1], sample[0]});
-    if (std::abs(copula.computeCDF(sample) - copula.computeCDF(swapped)) > 1e-10)
-      return false;
-    if (std::abs(copula.computePDF(sample) - copula.computePDF(swapped)) > 1e-10)
-      return false;
-  }
+  return idx < flags.size() ? flags[idx] : isExchangeable(collection[idx]);
+}
+
+Bool isIdentityOrder(const std::vector<UnsignedInteger> & order)
+{
+  for (UnsignedInteger i = 0; i < order.size(); ++i)
+    if (order[i] != i) return false;
   return true;
+}
+
+// Pseudo-observations v[t][e] = F(u_e | u_{e+1}, ..., u_{e+t}) for the
+// first m variables (in vine order), with v[0][j] = u_j.
+std::vector<std::vector<Scalar>> prefixPseudos(const Point & u, const UnsignedInteger m,
+                                               const PersistentCollection<Distribution> & collection,
+                                               const std::vector<Bool> & flags, const UnsignedInteger d)
+{
+  // Per-edge pseudo-observations L[t][e] = F(u_e | u_{e+1}, ..., u_{e+t})
+  // and R[t][e] = F(u_{e+t+1} | u_{e+1}, ..., u_{e+t}), as in prefixPDF.
+  // The returned array stores L (callers only index e + t < m - 1 slots,
+  // which are exactly the per-edge slots).
+  std::vector<std::vector<Scalar>> v(m);
+  for (UnsignedInteger t = 0; t < m; ++t) v[t].resize(m - t);
+  if (m == 0) return v;
+  std::vector<std::vector<Scalar>> L(m - 1);
+  std::vector<std::vector<Scalar>> R(m - 1);
+  for (UnsignedInteger t = 0; t + 1 < m; ++t)
+  {
+    L[t].assign(m - 1 - t, 0.0);
+    R[t].assign(m - 1 - t, 0.0);
+  }
+  for (UnsignedInteger j = 0; j < m; ++j) v[0][j] = u[j];
+  for (UnsignedInteger e = 0; e + 1 < m; ++e)
+  {
+    L[0][e] = u[e];
+    R[0][e] = u[e + 1];
+  }
+  for (UnsignedInteger t = 1; t + 1 < m; ++t)
+  {
+    for (UnsignedInteger e = 0; e + 1 + t < m; ++e)
+    {
+      const UnsignedInteger idxLeft = arcIndex(t - 1, e, d);
+      L[t][e] = hfunc1(collection[idxLeft], L[t - 1][e], R[t - 1][e],
+                       exchangeableAt(collection, flags, idxLeft));
+      const UnsignedInteger idxRight = arcIndex(t - 1, e + 1, d);
+      R[t][e] = hfunc2(collection[idxRight], R[t - 1][e + 1], L[t - 1][e + 1]);
+    }
+  }
+  for (UnsignedInteger t = 1; t + 1 < m; ++t)
+    for (UnsignedInteger e = 0; e + 1 + t < m; ++e)
+      v[t][e] = L[t][e];
+  // Last slot of each row, F(u_{m-1-t} | u_{m-t}, ..., u_{m-1}), is not
+  // a per-edge pseudo but follows from the per-edge ones above
+  for (UnsignedInteger t = 1; t < m; ++t)
+  {
+    const UnsignedInteger e = m - 1 - t;
+    const UnsignedInteger idx = arcIndex(t - 1, e, d);
+    v[t][e] = hfunc1(collection[idx], v[t - 1][e], R[t - 1][e],
+                     exchangeableAt(collection, flags, idx));
+  }
+  return v;
+}
+
+// Sequential conditional CDFs F(u_i | u_0, ..., u_{i-1}) in vine order.
+Point sequentialCDFPrefix(const Point & u, const UnsignedInteger m,
+                          const PersistentCollection<Distribution> & collection,
+                          const std::vector<Bool> & flags, const UnsignedInteger d)
+{
+  Point result(m);
+  if (m == 0) return result;
+  result[0] = SpecFunc::Clip01(u[0]);
+  const std::vector<std::vector<Scalar>> v = prefixPseudos(u, m, collection, flags, d);
+  for (UnsignedInteger i = 1; i < m; ++i)
+  {
+    Scalar value = u[i];
+    for (UnsignedInteger t = 0; t < i; ++t)
+      value = hfunc2(collection[arcIndex(t, i - 1 - t, d)], value, v[t][i - 1 - t]);
+    result[i] = SpecFunc::Clip01(value);
+  }
+  return result;
+}
+
+// Inverse Rosenblatt cascade in vine order (as in getRealization, but
+// driven by the given levels q instead of random uniforms).
+Point sequentialQuantilePrefix(const Point & q, const UnsignedInteger m,
+                               const PersistentCollection<Distribution> & collection,
+                               const std::vector<Bool> & flags, const UnsignedInteger d)
+{
+  Point result(m);
+  if (m == 0) return result;
+  std::vector<std::vector<Scalar>> v(m);
+  for (UnsignedInteger t = 0; t < m; ++t) v[t].resize(m - t);
+  v[0][0] = q[0];
+  result[0] = q[0];
+  for (UnsignedInteger i = 1; i < m; ++i)
+  {
+    Scalar value = q[i];
+    // rightPseudo[tree] = per-edge right pseudo of edge (tree, i-tree-1)
+    // after the inverse step at that tree (see prefixPseudos)
+    std::vector<Scalar> rightPseudo(i);
+    for (UnsignedInteger k = i; k > 0; --k)
+    {
+      const UnsignedInteger tree = k - 1;
+      value = hfunc2_inv(collection[arcIndex(tree, i - tree - 1, d)], value, v[tree][i - tree - 1]);
+      rightPseudo[tree] = value;
+    }
+    v[0][i] = value;
+    result[i] = value;
+    for (UnsignedInteger k = 1; k <= i; ++k)
+    {
+      const UnsignedInteger idx = arcIndex(k - 1, i - k, d);
+      v[k][i - k] = hfunc1(collection[idx], v[k - 1][i - k], rightPseudo[k - 1],
+                           exchangeableAt(collection, flags, idx));
+    }
+  }
+  return result;
+}
+
+// Density of the first m variables (in vine order).
+Scalar prefixPDF(const Point & u, const UnsignedInteger m,
+                 const PersistentCollection<Distribution> & collection,
+                 const std::vector<Bool> & flags, const UnsignedInteger d)
+{
+  if (m <= 1) return 1.0;
+  const UnsignedInteger nbTrees = m - 1;
+  std::vector<std::vector<Scalar>> L(nbTrees);
+  std::vector<std::vector<Scalar>> R(nbTrees);
+  for (UnsignedInteger t = 0; t < nbTrees; ++t)
+  {
+    L[t].resize(m - 1 - t);
+    R[t].resize(m - 1 - t);
+  }
+  for (UnsignedInteger e = 0; e < m - 1; ++e)
+  {
+    L[0][e] = u[e];
+    R[0][e] = u[e + 1];
+  }
+  Scalar pdf = 1.0;
+  for (UnsignedInteger e = 0; e < m - 1; ++e)
+    pdf *= collection[arcIndex(0, e, d)].computePDF(Point({L[0][e], R[0][e]}));
+  for (UnsignedInteger t = 1; t < nbTrees; ++t)
+  {
+    for (UnsignedInteger e = 0; e < m - 1 - t; ++e)
+    {
+      const UnsignedInteger idxLeft = arcIndex(t - 1, e, d);
+      L[t][e] = hfunc1(collection[idxLeft], L[t - 1][e], R[t - 1][e],
+                       exchangeableAt(collection, flags, idxLeft));
+      const UnsignedInteger idxRight = arcIndex(t - 1, e + 1, d);
+      R[t][e] = hfunc2(collection[idxRight], R[t - 1][e + 1], L[t - 1][e + 1]);
+      pdf *= collection[arcIndex(t, e, d)].computePDF(Point({L[t][e], R[t][e]}));
+    }
+  }
+  return pdf;
+}
+
+Point sequentialPDFPrefix(const Point & u, const UnsignedInteger m,
+                          const PersistentCollection<Distribution> & collection,
+                          const std::vector<Bool> & flags, const UnsignedInteger d)
+{
+  Point result(m);
+  if (m == 0) return result;
+  result[0] = 1.0;
+  for (UnsignedInteger i = 1; i < m; ++i)
+    result[i] = prefixPDF(u, i + 1, collection, flags, d) / prefixPDF(u, i, collection, flags, d);
+  return result;
+}
+
+// Inverse of hfunc1 in its first argument.
+Scalar hfunc1_inv(const Distribution & copula, const Scalar q, const Scalar v, const Bool exchangeable)
+{
+  if (q <= 0.0) return 0.0;
+  if (q >= 1.0) return 1.0;
+  if (exchangeable)
+    return hfunc2_inv(copula, q, v);
+  Scalar lo = 0.0;
+  Scalar hi = 1.0;
+  for (UnsignedInteger it = 0; it < 80; ++it)
+  {
+    const Scalar mid = 0.5 * (lo + hi);
+    if (hfunc1(copula, mid, v, exchangeable) < q) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
 }
 
 } // anonymous namespace
@@ -342,6 +557,7 @@ void VineCopula::buildMatrix()
       }
     }
     copulaCollection_ = reordered;
+    exchangeable_ = exchangeableFlags(copulaCollection_);
   }
 
   matrix_ = buildDVineMatrix(order0);
@@ -397,7 +613,8 @@ Scalar VineCopula::computePDF(const Point & point) const
       // Uses hfunc1 from copula C_{e, e+t} at tree t-1, edge e
       {
         const UnsignedInteger idx = arcIndex(t - 1, e, d);
-        L[t][e] = hfunc1(copulaCollection_[idx], L[t - 1][e], R[t - 1][e]);
+        L[t][e] = hfunc1(copulaCollection_[idx], L[t - 1][e], R[t - 1][e],
+                         idx < exchangeable_.size() ? exchangeable_[idx] : isExchangeable(copulaCollection_[idx]));
       }
 
       // Right pseudo: F(u_{e+t+1} | u_{e+1}, ..., u_{e+t})
@@ -422,6 +639,209 @@ Scalar VineCopula::computeCDF(const Point & point) const
     throw InvalidArgumentException(HERE) << "VineCopula::computeCDF: no arcs added";
   getOrderFromMatrix(matrix_);
   return DistributionImplementation::computeCDF(point);
+}
+
+Scalar VineCopula::computeConditionalCDF(const Scalar xj, const Point & xcond) const
+{
+  const UnsignedInteger conditioningDimension = xcond.getDimension();
+  if (conditioningDimension >= getDimension())
+    throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional CDF with a conditioning point of dimension greater or equal to the distribution dimension.";
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeConditionalCDF(xj, xcond);
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (!isIdentityOrder(order))
+    return DistributionImplementation::computeConditionalCDF(xj, xcond);
+  Point prefix = xcond;
+  prefix.add(xj);
+  return sequentialCDFPrefix(prefix, conditioningDimension + 1, copulaCollection_, exchangeable_, getDimension())[conditioningDimension];
+}
+
+Scalar VineCopula::computeConditionalQuantile(const Scalar p, const Point & xcond) const
+{
+  if (!((p >= 0.0) && (p <= 1.0)))
+    throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional quantile for a probability level p=" << p << " outside of [0, 1]";
+  const UnsignedInteger conditioningDimension = xcond.getDimension();
+  if (conditioningDimension >= getDimension())
+    throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional quantile with a conditioning point of dimension greater or equal to the distribution dimension.";
+  if (conditioningDimension == 0)
+    return p;
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeConditionalQuantile(p, xcond);
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (!isIdentityOrder(order))
+    return DistributionImplementation::computeConditionalQuantile(p, xcond);
+  const UnsignedInteger i = conditioningDimension;
+  const UnsignedInteger d = getDimension();
+  const std::vector<std::vector<Scalar>> v = prefixPseudos(xcond, i, copulaCollection_, exchangeable_, d);
+  Scalar value = p;
+  for (UnsignedInteger k = i; k > 0; --k)
+  {
+    const UnsignedInteger tree = k - 1;
+    value = hfunc2_inv(copulaCollection_[arcIndex(tree, i - tree - 1, d)], value, v[tree][i - tree - 1]);
+  }
+  return value;
+}
+
+Point VineCopula::computeSequentialConditionalCDF(const Point & x) const
+{
+  if (x.getDimension() != getDimension())
+    throw InvalidArgumentException(HERE) << "Error: expected a point of dimension=" << getDimension() << ", got dimension=" << x.getDimension();
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeSequentialConditionalCDF(x);
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (!isIdentityOrder(order))
+    return DistributionImplementation::computeSequentialConditionalCDF(x);
+  return sequentialCDFPrefix(x, getDimension(), copulaCollection_, exchangeable_, getDimension());
+}
+
+Point VineCopula::computeSequentialConditionalQuantile(const Point & q) const
+{
+  if (q.getDimension() != getDimension())
+    throw InvalidArgumentException(HERE) << "Cannot compute sequential conditional quantile from an argument of dimension=" << q.getDimension() << ", expected " << getDimension();
+  for (UnsignedInteger i = 0; i < q.getDimension(); ++i)
+    if (!((q[i] >= 0.0) && (q[i] <= 1.0)))
+      throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional quantile for a probability level q[" << i << "]=" << q[i] << " outside of [0, 1]";
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeSequentialConditionalQuantile(q);
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (!isIdentityOrder(order))
+    return DistributionImplementation::computeSequentialConditionalQuantile(q);
+  return sequentialQuantilePrefix(q, getDimension(), copulaCollection_, exchangeable_, getDimension());
+}
+
+Point VineCopula::computeSequentialConditionalPDF(const Point & x) const
+{
+  if (x.getDimension() != getDimension())
+    throw InvalidArgumentException(HERE) << "Error: expected a point of dimension=" << getDimension() << ", got dimension=" << x.getDimension();
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeSequentialConditionalPDF(x);
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (!isIdentityOrder(order))
+    return DistributionImplementation::computeSequentialConditionalPDF(x);
+  return sequentialPDFPrefix(x, getDimension(), copulaCollection_, exchangeable_, getDimension());
+}
+
+namespace
+{
+
+// Position of a variable in the vine order, or dimension if absent.
+UnsignedInteger vinePosition(const std::vector<UnsignedInteger> & order, const UnsignedInteger variable)
+{
+  for (UnsignedInteger i = 0; i < order.size(); ++i)
+    if (order[i] == variable) return i;
+  return order.size();
+}
+
+// Whether ordering is a prefix of the vine order.
+Bool isVinePrefix(const Indices & ordering, const std::vector<UnsignedInteger> & order)
+{
+  if (ordering.getSize() > order.size()) return false;
+  for (UnsignedInteger i = 0; i < ordering.getSize(); ++i)
+    if (ordering[i] != order[i]) return false;
+  return true;
+}
+
+} // anonymous namespace
+
+Point VineCopula::computeSequentialConditionalCDF(const Point & x, const Indices & ordering) const
+{
+  const UnsignedInteger dim = ordering.getSize();
+  if (!ordering.check(getDimension()))
+    throw InvalidArgumentException(HERE) << "The ordering must contain distinct values in [0, dim-1]";
+  if (x.getDimension() != dim)
+    throw InvalidArgumentException(HERE) << "Error: expected a point of dimension=" << dim << ", got dimension=" << x.getDimension();
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeSequentialConditionalCDF(x, ordering);
+  const UnsignedInteger d = getDimension();
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (isVinePrefix(ordering, order))
+    return sequentialCDFPrefix(x, dim, copulaCollection_, exchangeable_, d);
+  if (dim == 2)
+  {
+    const UnsignedInteger pos0 = vinePosition(order, ordering[0]);
+    const UnsignedInteger pos1 = vinePosition(order, ordering[1]);
+    if (pos0 + 1 == pos1 || pos1 + 1 == pos0)
+    {
+      const UnsignedInteger edge = std::min(pos0, pos1);
+      const UnsignedInteger idx = arcIndex(0, edge, d);
+      const Distribution & pair = copulaCollection_[idx];
+      Point result(2);
+      result[0] = SpecFunc::Clip01(x[0]);
+      result[1] = (pos0 < pos1)
+          ? hfunc2(pair, x[1], x[0])
+          : hfunc1(pair, x[1], x[0], exchangeableAt(copulaCollection_, exchangeable_, idx));
+      return result;
+    }
+  }
+  return DistributionImplementation::computeSequentialConditionalCDF(x, ordering);
+}
+
+Point VineCopula::computeSequentialConditionalQuantile(const Point & q, const Indices & ordering) const
+{
+  const UnsignedInteger dim = ordering.getSize();
+  if (!ordering.check(getDimension()))
+    throw InvalidArgumentException(HERE) << "The ordering must contain distinct values in [0, dim-1]";
+  if (q.getDimension() != dim)
+    throw InvalidArgumentException(HERE) << "Cannot compute sequential conditional quantile from an argument of dimension=" << q.getDimension() << ", expected " << dim;
+  for (UnsignedInteger i = 0; i < dim; ++i)
+    if (!((q[i] >= 0.0) && (q[i] <= 1.0)))
+      throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional quantile for a probability level q[" << i << "]=" << q[i] << " outside of [0, 1]";
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeSequentialConditionalQuantile(q, ordering);
+  const UnsignedInteger d = getDimension();
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (isVinePrefix(ordering, order))
+    return sequentialQuantilePrefix(q, dim, copulaCollection_, exchangeable_, d);
+  if (dim == 2)
+  {
+    const UnsignedInteger pos0 = vinePosition(order, ordering[0]);
+    const UnsignedInteger pos1 = vinePosition(order, ordering[1]);
+    if (pos0 + 1 == pos1 || pos1 + 1 == pos0)
+    {
+      const UnsignedInteger edge = std::min(pos0, pos1);
+      const UnsignedInteger idx = arcIndex(0, edge, d);
+      const Distribution & pair = copulaCollection_[idx];
+      Point result(2);
+      result[0] = q[0];
+      result[1] = (pos0 < pos1)
+          ? hfunc2_inv(pair, q[1], result[0])
+          : hfunc1_inv(pair, q[1], result[0], exchangeableAt(copulaCollection_, exchangeable_, idx));
+      return result;
+    }
+  }
+  return DistributionImplementation::computeSequentialConditionalQuantile(q, ordering);
+}
+
+Point VineCopula::computeSequentialConditionalPDF(const Point & x, const Indices & ordering) const
+{
+  const UnsignedInteger dim = ordering.getSize();
+  if (!ordering.check(getDimension()))
+    throw InvalidArgumentException(HERE) << "The ordering must contain distinct values in [0, dim-1]";
+  if (x.getDimension() != dim)
+    throw InvalidArgumentException(HERE) << "Error: expected a point of dimension=" << dim << ", got dimension=" << x.getDimension();
+  if (matrix_.getNbRows() == 0)
+    return DistributionImplementation::computeSequentialConditionalPDF(x, ordering);
+  const UnsignedInteger d = getDimension();
+  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  if (isVinePrefix(ordering, order))
+    return sequentialPDFPrefix(x, dim, copulaCollection_, exchangeable_, d);
+  if (dim == 2)
+  {
+    const UnsignedInteger pos0 = vinePosition(order, ordering[0]);
+    const UnsignedInteger pos1 = vinePosition(order, ordering[1]);
+    if (pos0 + 1 == pos1 || pos1 + 1 == pos0)
+    {
+      const UnsignedInteger edge = std::min(pos0, pos1);
+      const Distribution & pair = copulaCollection_[arcIndex(0, edge, d)];
+      Point result(2);
+      result[0] = 1.0;
+      result[1] = (pos0 < pos1)
+          ? pair.computePDF(Point({x[0], x[1]}))
+          : pair.computePDF(Point({x[1], x[0]}));
+      return result;
+    }
+  }
+  return DistributionImplementation::computeSequentialConditionalPDF(x, ordering);
 }
 
 Point VineCopula::getRealization() const
@@ -450,11 +870,13 @@ Point VineCopula::getRealization() const
   {
     // Inverse Rosenblatt cascade, from the highest tree downward
     Scalar val = w[i];
+    std::vector<Scalar> rightPseudo(i);
     for (UnsignedInteger k = i; k > 0; --k)
     {
       const UnsignedInteger tree = k - 1;
       const UnsignedInteger idx = arcIndex(tree, i - tree - 1, d);
       val = hfunc2_inv(copulaCollection_[idx], val, v[tree][i - tree - 1]);
+      rightPseudo[tree] = val;
     }
     v[0][i] = val;
 
@@ -462,7 +884,8 @@ Point VineCopula::getRealization() const
     for (UnsignedInteger k = 1; k <= i; ++k)
     {
       const UnsignedInteger idx = arcIndex(k - 1, i - k, d);
-      v[k][i - k] = hfunc1(copulaCollection_[idx], v[k - 1][i - k], v[k - 1][i - k + 1]);
+      v[k][i - k] = hfunc1(copulaCollection_[idx], v[k - 1][i - k], rightPseudo[k - 1],
+                           idx < exchangeable_.size() ? exchangeable_[idx] : isExchangeable(copulaCollection_[idx]));
     }
   }
 
@@ -551,6 +974,7 @@ void VineCopula::load(Advocate & adv)
     arc[1] = flatArcBuffer[i + 1];
     arcBuffer_.push_back(arc);
   }
+  exchangeable_ = exchangeableFlags(copulaCollection_);
 }
 
 

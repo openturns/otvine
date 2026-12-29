@@ -32,6 +32,8 @@ class Vinecop;
 namespace OTVINE
 {
 
+class VineCopula;
+
 /**
  * @class VinecopCopula
  *
@@ -74,6 +76,22 @@ public:
   /** Get the CDF of the distribution */
   using OT::DistributionImplementation::computeCDF;
   OT::Scalar computeCDF(const OT::Point & point) const override;
+
+  /** Sequential conditional quantities, delegated to the native
+   *  VineCopula equivalent when it can be constructed */
+  using OT::DistributionImplementation::computeConditionalCDF;
+  OT::Scalar computeConditionalCDF(const OT::Scalar xj, const OT::Point & xcond) const override;
+  using OT::DistributionImplementation::computeConditionalQuantile;
+  OT::Scalar computeConditionalQuantile(const OT::Scalar p, const OT::Point & xcond) const override;
+  using OT::DistributionImplementation::computeSequentialConditionalPDF;
+  OT::Point computeSequentialConditionalPDF(const OT::Point & x) const override;
+  OT::Point computeSequentialConditionalPDF(const OT::Point & x, const OT::Indices & ordering) const override;
+  using OT::DistributionImplementation::computeSequentialConditionalCDF;
+  OT::Point computeSequentialConditionalCDF(const OT::Point & x) const override;
+  OT::Point computeSequentialConditionalCDF(const OT::Point & x, const OT::Indices & ordering) const override;
+  using OT::DistributionImplementation::computeSequentialConditionalQuantile;
+  OT::Point computeSequentialConditionalQuantile(const OT::Point & q) const override;
+  OT::Point computeSequentialConditionalQuantile(const OT::Point & q, const OT::Indices & ordering) const override;
   
   /** Parameters value accessors */
   void setParameter(const OT::Point & parameter) override;
@@ -89,7 +107,9 @@ public:
   void load(OT::Advocate & adv) override;
 
 private:
+  OT::Pointer<VineCopula> getNativeCopula() const;
   OT::Pointer<vinecopulib::Vinecop> p_vinecop_;
+  mutable OT::Pointer<VineCopula> p_native_;
 
 }; /* class VinecopCopula */
 
