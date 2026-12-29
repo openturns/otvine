@@ -76,7 +76,7 @@ for j in range(3):
 ot.Log.Show(ot.Log.TRACE)
 validation = ott.DistributionValidation(vc)
 # Covariance/Spearman/Kendall require multi-dimensional quadrature over the
-# CDF; skip them (moments already cover mean/stddev/skewness/kurtosis)
+# (slow) CDF; skip them (moments already cover mean/stddev/skewness/kurtosis)
 validation.skipCorrelation()
 validation.skipDependenceMeasures()
 validation.run()

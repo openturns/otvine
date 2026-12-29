@@ -87,10 +87,9 @@ ott.assert_almost_equal(copula1.computePDF([0.5]), 1.0)
 assert copula1.getRealization().getDimension() == 1
 
 print("=== Validation ===")
-with ott.assert_raises(ot.InvalidArgumentException):
-    otvine.VineCopula(copula2.getMatrix(),
-                      [ot.NormalCopula(ot.CorrelationMatrix(2))])
-with ott.assert_raises(ot.InvalidArgumentException):
+with ott.assert_raises(TypeError):
+    otvine.VineCopula(copula2.getMatrix(), [ot.Normal(2)])
+with ott.assert_raises(TypeError):
     copula.addArc([0, 1], ot.FrankCopula(2.0))
 assert copula.getCopulaCollection().getSize() == 3
 

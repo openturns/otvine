@@ -28,6 +28,17 @@
 
 #include <vinecopulib.hpp>
 
+#include "otvine/VineCopula.hxx"
+#include "otvine/RotatedCopula.hxx"
+#include "otvine/TawnCopula.hxx"
+#include <openturns/ClaytonCopula.hxx>
+#include <openturns/FrankCopula.hxx>
+#include <openturns/GumbelCopula.hxx>
+#include <openturns/IndependentCopula.hxx>
+#include <openturns/JoeCopula.hxx>
+#include <openturns/NormalCopula.hxx>
+#include <openturns/StudentCopula.hxx>
+
 using namespace OT;
 
 namespace OTVINE
@@ -118,6 +129,89 @@ vinecopulib::Bicop convertToBicop(const Distribution & copula)
   throw InvalidArgumentException(HERE) << "Unsupported copula type: " << name;
 }
 
+UnsignedInteger vineArcIndex(const UnsignedInteger tree, const UnsignedInteger edge, const UnsignedInteger d)
+{
+  return tree * d - tree * (tree + 1) / 2 + edge;
+}
+
+// Whether mat is a D-vine matrix; on success order holds its vine order.
+Bool getDVineOrder(const Eigen::Matrix<size_t, Eigen::Dynamic, Eigen::Dynamic> & mat,
+                   std::vector<UnsignedInteger> & order)
+{
+  const UnsignedInteger d = static_cast<UnsignedInteger>(mat.rows());
+  if (d == 0 || mat.cols() != static_cast<ssize_t>(d)) return false;
+  order.assign(d, 0);
+  std::vector<Bool> seen(d, false);
+  for (UnsignedInteger i = 0; i < d; ++i)
+  {
+    const size_t entry = mat(static_cast<ssize_t>(d - 1 - i), static_cast<ssize_t>(i));
+    if (entry < 1 || entry > d || seen[entry - 1]) return false;
+    seen[entry - 1] = true;
+    order[i] = static_cast<UnsignedInteger>(entry) - 1;
+  }
+  // Compare with the D-vine matrix built from order
+  Matrix otMat(d, d);
+  for (UnsignedInteger i = 0; i < d; ++i)
+    for (UnsignedInteger j = 0; j < d; ++j)
+      otMat(i, j) = static_cast<Scalar>(mat(static_cast<ssize_t>(i), static_cast<ssize_t>(j)));
+  Matrix expected(d, d);
+  for (UnsignedInteger i = 0; i < d; ++i)
+    expected(d - 1 - i, i) = static_cast<Scalar>(order[i]) + 1.0;
+  for (UnsignedInteger j = 0; j + 1 < d; ++j)
+    for (UnsignedInteger i = 0; i + j + 1 < d; ++i)
+      expected(i, j) = static_cast<Scalar>(order[i + j + 1]) + 1.0;
+  return expected == otMat;
+}
+
+Distribution convertFromBicop(const vinecopulib::Bicop & bicopIn)
+{
+  vinecopulib::Bicop bicop = bicopIn;
+  const Eigen::MatrixXd params = bicop.get_parameters();
+  Distribution copula;
+  switch (bicop.get_family())
+  {
+    case vinecopulib::BicopFamily::indep:
+      copula = IndependentCopula(2);
+      break;
+    case vinecopulib::BicopFamily::gaussian:
+    {
+      CorrelationMatrix R(2);
+      R(1, 0) = params(0, 0);
+      copula = NormalCopula(R);
+      break;
+    }
+    case vinecopulib::BicopFamily::student:
+    {
+      CorrelationMatrix R(2);
+      R(1, 0) = params(0, 0);
+      copula = StudentCopula(params(1, 0), R);
+      copula.setName("StudentCopula");
+      break;
+    }
+    case vinecopulib::BicopFamily::clayton:
+      copula = ClaytonCopula(params(0, 0));
+      break;
+    case vinecopulib::BicopFamily::gumbel:
+      copula = GumbelCopula(params(0, 0));
+      break;
+    case vinecopulib::BicopFamily::frank:
+      copula = FrankCopula(params(0, 0));
+      break;
+    case vinecopulib::BicopFamily::joe:
+      copula = JoeCopula(params(0, 0));
+      break;
+    case vinecopulib::BicopFamily::tawn:
+      copula = TawnCopula(params(2, 0), params(0, 0), params(1, 0));
+      break;
+    default:
+      throw InvalidArgumentException(HERE) << "Unsupported vinecopulib family: " << bicop.get_family_name();
+  }
+  const int rotation = bicop.get_rotation();
+  if (rotation != 0 && bicop.get_family() != vinecopulib::BicopFamily::indep)
+    copula = RotatedCopula(copula, rotation);
+  return copula;
+}
+
 } // anonymous namespace
 
 VinecopCopula::VinecopCopula(const Matrix & matrix,
@@ -155,6 +249,39 @@ VinecopCopula::VinecopCopula(const Matrix & matrix,
   p_vinecop_ = new vinecopulib::Vinecop(mat, pairCopulas);
 }
 
+Pointer<VineCopula> VinecopCopula::getNativeCopula() const
+{
+  if (!p_native_.isNull() || p_vinecop_.isNull()) return p_native_;
+  try
+  {
+    const UnsignedInteger d = static_cast<UnsignedInteger>(p_vinecop_->get_dim());
+    if (d == 0) return p_native_;
+    const Eigen::Matrix<size_t, Eigen::Dynamic, Eigen::Dynamic> mat = p_vinecop_->get_matrix();
+    std::vector<UnsignedInteger> order;
+    if (!getDVineOrder(mat, order)) return p_native_;
+    Matrix otMat(d, d);
+    for (UnsignedInteger i = 0; i < d; ++i)
+      for (UnsignedInteger j = 0; j < d; ++j)
+        otMat(i, j) = static_cast<Scalar>(mat(static_cast<ssize_t>(i), static_cast<ssize_t>(j)));
+    const std::vector<std::vector<vinecopulib::Bicop>> pairs = p_vinecop_->get_all_pair_copulas();
+    const std::vector<std::vector<vinecopulib::RVineTrees::Edge>> trees = p_vinecop_->get_trees().get_trees();
+    PersistentCollection<Distribution> collection(d * (d - 1) / 2);
+    for (UnsignedInteger t = 0; t + 1 < d; ++t)
+      for (UnsignedInteger e = 0; e + 1 + t < d; ++e)
+      {
+        vinecopulib::Bicop bicop = pairs[t][e];
+        if (trees[t][e].a == order[e + t + 1] + 1) bicop.flip();
+        collection[vineArcIndex(t, e, d)] = convertFromBicop(bicop);
+      }
+    p_native_ = new VineCopula(otMat, collection);
+  }
+  catch (...)
+  {
+    return Pointer<VineCopula>();
+  }
+  return p_native_;
+}
+
 /* Virtual constructor method */
 VinecopCopula * VinecopCopula::clone() const
 {
@@ -187,6 +314,62 @@ Scalar VinecopCopula::computeCDF(const Point & point) const
   for (UnsignedInteger j = 0; j < dimension; ++ j)
     u(0, j) = std::min(point[j], 1.0);
   return p_vinecop_->cdf(u)[0];
+}
+
+Scalar VinecopCopula::computeConditionalCDF(const Scalar xj, const Point & xcond) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeConditionalCDF(xj, xcond);
+  return DistributionImplementation::computeConditionalCDF(xj, xcond);
+}
+
+Scalar VinecopCopula::computeConditionalQuantile(const Scalar p, const Point & xcond) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeConditionalQuantile(p, xcond);
+  return DistributionImplementation::computeConditionalQuantile(p, xcond);
+}
+
+Point VinecopCopula::computeSequentialConditionalCDF(const Point & x) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeSequentialConditionalCDF(x);
+  return DistributionImplementation::computeSequentialConditionalCDF(x);
+}
+
+Point VinecopCopula::computeSequentialConditionalCDF(const Point & x, const Indices & ordering) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeSequentialConditionalCDF(x, ordering);
+  return DistributionImplementation::computeSequentialConditionalCDF(x, ordering);
+}
+
+Point VinecopCopula::computeSequentialConditionalQuantile(const Point & q) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeSequentialConditionalQuantile(q);
+  return DistributionImplementation::computeSequentialConditionalQuantile(q);
+}
+
+Point VinecopCopula::computeSequentialConditionalQuantile(const Point & q, const Indices & ordering) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeSequentialConditionalQuantile(q, ordering);
+  return DistributionImplementation::computeSequentialConditionalQuantile(q, ordering);
+}
+
+Point VinecopCopula::computeSequentialConditionalPDF(const Point & x) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeSequentialConditionalPDF(x);
+  return DistributionImplementation::computeSequentialConditionalPDF(x);
+}
+
+Point VinecopCopula::computeSequentialConditionalPDF(const Point & x, const Indices & ordering) const
+{
+  const Pointer<VineCopula> native = getNativeCopula();
+  if (!native.isNull()) return native->computeSequentialConditionalPDF(x, ordering);
+  return DistributionImplementation::computeSequentialConditionalPDF(x, ordering);
 }
 
 /* Get one realization of the distribution */
@@ -268,6 +451,7 @@ void VinecopCopula::load(Advocate & adv)
     p_vinecop_ = Pointer<vinecopulib::Vinecop>();
   else
     p_vinecop_ = new vinecopulib::Vinecop(::nlohmann::json::parse(vinecopJson));
+  p_native_ = Pointer<VineCopula>();
 }
 
 
