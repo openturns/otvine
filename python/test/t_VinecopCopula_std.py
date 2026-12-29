@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import os
 import openturns as ot
 import openturns.testing as ott
 import otvine
@@ -36,7 +37,6 @@ print(f"Sample mean={sample.computeMean()}")
 r = vc.getRealization()
 assert r.getDimension() == 3
 
-print()
 print("=== 4D D-vine ===")
 copula4 = otvine.VineCopula(4)
 copula4.addArc([0, 1], ot.FrankCopula(3.0))
@@ -80,5 +80,19 @@ validation = ott.DistributionValidation(vc)
 validation.skipCorrelation()
 validation.skipDependenceMeasures()
 validation.run()
+
+print()
+print("=== Persistence (vinecopulib JSON) ===")
+study = ot.Study()
+study.setStorageManager(ot.XMLStorageManager("vinecop_copula.xml"))
+study.add("vc", vc)
+study.save()
+loaded_study = ot.Study()
+loaded_study.setStorageManager(ot.XMLStorageManager("vinecop_copula.xml"))
+loaded_study.load()
+loaded_vc = ot.Distribution()
+loaded_study.fillObject("vc", loaded_vc)
+ott.assert_almost_equal(loaded_vc.computePDF(u), pdf)
+os.remove("vinecop_copula.xml")
 
 print("All tests passed!")
