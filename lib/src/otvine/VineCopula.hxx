@@ -115,6 +115,8 @@ public:
   /** Get the PDF of the distribution */
   using OT::DistributionImplementation::computePDF;
   OT::Scalar computePDF(const OT::Point & point) const override;
+  using OT::DistributionImplementation::computeLogPDF;
+  OT::Scalar computeLogPDF(const OT::Point & point) const override;
 
   /** Get the CDF of the distribution */
   using OT::DistributionImplementation::computeCDF;

@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 
+import csv
+import gzip
 import os
 
 import openturns as ot
@@ -215,4 +217,31 @@ validation = ott.DistributionValidation(copula)
 validation.skipCorrelation()
 validation.skipDependenceMeasures()
 validation.run()
+
+print("=== General R-vine PDF vs vinecopulib reference (fitted, 8d) ===")
+if hasattr(otvine, "VinecopCopula"):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "sp500_dataset.csv.gz")
+    with gzip.open(path, "rt") as stream:
+        reader = csv.reader(stream)
+        next(reader)
+        rows = [row for row in reader if row and row[0] >= "2014-01-01"]
+    prices = [[float(x) for x in row[1:9]] for row in rows]
+    returns = [[prices[i][j] / prices[i - 1][j] - 1.0 for j in range(8)]
+               for i in range(1, len(prices))]
+    size = len(returns)
+    uniforms = ot.Sample(size, 8)
+    for j in range(8):
+        order = sorted(range(size), key=lambda i: returns[i][j])
+        for rank, idx in enumerate(order):
+            uniforms[idx, j] = (rank + 1) / (size + 1.0)
+    factory = otvine.VineCopulaFactory()
+    factory.setAllowRotations(False)
+    fitted = factory.buildAsVineCopula(uniforms)
+    reference = otvine.VinecopCopula(fitted.getMatrix(),
+                                     fitted.getCopulaCollection())
+    for point in uniforms[:32]:
+        ott.assert_almost_equal(fitted.computeLogPDF(point),
+                                reference.computeLogPDF(point), 1e-9, 1e-10)
+
 print("All tests passed!")
