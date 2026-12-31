@@ -3,6 +3,7 @@
 ot_add_current_dir_to_include_dirs ()
 
 ot_add_source_file (Joe93Copula.cxx)
+ot_add_source_file (JohnsonSU.cxx)
 ot_add_source_file (RotatedCopula.cxx)
 ot_add_source_file (TawnCopula.cxx)
 ot_add_source_file (VineCopulaFactory.cxx)
@@ -13,6 +14,7 @@ if (OTVINE_HAVE_VINECOPULIB)
 endif ()
 
 ot_install_header_file (Joe93Copula.hxx)
+ot_install_header_file (JohnsonSU.hxx)
 ot_install_header_file (RotatedCopula.hxx)
 ot_install_header_file (TawnCopula.hxx)
 ot_install_header_file (VineCopulaFactory.hxx)

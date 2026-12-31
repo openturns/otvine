@@ -14,3 +14,4 @@ API Reference
     RotatedCopula
     TawnCopula
     Joe93Copula
+    JohnsonSU
