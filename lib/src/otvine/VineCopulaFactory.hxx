@@ -23,6 +23,7 @@
 
 #include <openturns/DistributionFactoryImplementation.hxx>
 
+#include "otvine/VineCopula.hxx"
 #include "otvine/otvineprivate.hxx"
 
 namespace OTVINE
@@ -31,7 +32,8 @@ namespace OTVINE
 /**
  * @class VineCopulaFactory
  *
- * VineCopulaFactory is some vinecopulafactory type to illustrate how to add some classes in OpenTURNS
+ * Estimator for D-vine copulas returning native VineCopula objects,
+ * following Dissmann's sequential fitting algorithm.
  */
 class OTVINE_API VineCopulaFactory
   : public OT::DistributionFactoryImplementation
@@ -45,8 +47,10 @@ public:
   /** Virtual constructor method */
   VineCopulaFactory * clone() const override;
 
-  /** example of a func that return a point squared. **/
+  /** Build a VineCopula from a sample */
   OT::Distribution build(const OT::Sample & sample) const override;
+  VineCopula buildAsVineCopula(const OT::Sample & sample) const;
+  VineCopula buildAsVineCopula() const;
 
   /** String converter */
   OT::String __repr__() const override;
@@ -57,11 +61,9 @@ public:
   /** Method load() reloads the object from the StorageManager */
   void load(OT::Advocate & adv) override;
 
-  void setNative(const OT::Bool native);
   void setAllowRotations(const OT::Bool allowRotations);
 private:
 
-  OT::Bool native_ = false;
   OT::Bool allowRotations_ = true;
 }; /* class VineCopulaFactory */
 

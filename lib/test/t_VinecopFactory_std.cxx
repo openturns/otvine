@@ -7,7 +7,7 @@ using namespace OTVINE;
 
 int main()
 {
-  VineCopulaFactory factory;
+  VinecopFactory factory;
   std::cout << factory << std::endl;
   return 0;
 }

@@ -22,7 +22,8 @@
 %include Joe93Copula.i
 %include TawnCopula.i
 %include VineCopula.i
+%include VineCopulaFactory.i
 #ifdef OTVINE_HAVE_VINECOPULIB
 %include VinecopCopula.i
-%include VineCopulaFactory.i
+%include VinecopFactory.i
 #endif

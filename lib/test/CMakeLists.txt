@@ -30,7 +30,7 @@ endmacro ()
 
 
 if (OTVINE_HAVE_VINECOPULIB)
-  ot_check_test (VineCopulaFactory_std IGNOREOUT)
+  ot_check_test (VinecopFactory_std IGNOREOUT)
 endif ()
 
 

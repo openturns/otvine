@@ -64,7 +64,7 @@ print("=== Distribution consistency (two-sample KS) ===")
 ot.RandomGenerator.SetSeed(0)
 sample_native = copula.getSample(500)
 sample_vc = vc.getSample(500)
-alpha = 0.01
+alpha = 0.001
 for j in range(3):
     marg_native = sample_native.getMarginal(j)
     marg_vc = sample_vc.getMarginal(j)

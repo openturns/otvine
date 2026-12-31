@@ -116,3 +116,7 @@ namespace OT {
 %copyctor OTVINE::VineCopula;
 
 %include otvine/VineCopula.hxx
+
+%extend OTVINE::VineEdge {
+  OT::Distribution getCopula() const { return self->copula; }
+}

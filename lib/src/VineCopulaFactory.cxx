@@ -19,12 +19,10 @@
  *
  */
 #include "otvine/VineCopulaFactory.hxx"
-#include "otvine/otvineconf.hxx"
 
-#ifdef OTVINE_HAVE_VINECOPULIB
 #include "otvine/Joe93Copula.hxx"
 #include "otvine/RotatedCopula.hxx"
-#include "otvine/VinecopCopula.hxx"
+#include "otvine/VineCopula.hxx"
 
 #include <openturns/PersistentObjectFactory.hxx>
 #include <openturns/ClaytonCopula.hxx>
@@ -34,8 +32,6 @@
 #include <openturns/NormalCopula.hxx>
 #include <openturns/SpecFunc.hxx>
 #include <openturns/StudentCopula.hxx>
-
-#include <vinecopulib.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -311,21 +307,6 @@ Scalar cdfDeriv2(const Distribution & copula, const Scalar u, const Scalar v)
   return SpecFunc::Clip01((copula.computeCDF(Point({u, v1})) - copula.computeCDF(Point({u, v0}))) / (v1 - v0));
 }
 
-struct DSU
-{
-  std::vector<UnsignedInteger> parent;
-  explicit DSU(const UnsignedInteger n) : parent(n) { std::iota(parent.begin(), parent.end(), 0); }
-  UnsignedInteger find(UnsignedInteger x) { return parent[x] == x ? x : parent[x] = find(parent[x]); }
-  Bool unite(UnsignedInteger a, UnsignedInteger b)
-  {
-    a = find(a);
-    b = find(b);
-    if (a == b) return false;
-    parent[a] = b;
-    return true;
-  }
-};
-
 struct EdgeFit
 {
   std::vector<UnsignedInteger> conditioned;
@@ -340,15 +321,6 @@ struct EdgeFit
   UnsignedInteger end1 = 0;
   UnsignedInteger end2 = 0;
 };
-
-std::vector<UnsignedInteger> allVars(const EdgeFit & edge)
-{
-  std::vector<UnsignedInteger> vars = edge.conditioned;
-  vars.insert(vars.end(), edge.conditioning.begin(), edge.conditioning.end());
-  std::sort(vars.begin(), vars.end());
-  vars.erase(std::unique(vars.begin(), vars.end()), vars.end());
-  return vars;
-}
 
 void computeChildPseudos(EdgeFit & edge)
 {
@@ -373,36 +345,6 @@ void computeChildPseudos(EdgeFit & edge)
   }
 }
 
-vinecopulib::Bicop toBicop(const Distribution & base, const int rotation)
-{
-  const String name = base.getImplementation()->getClassName();
-  const Point params = base.getParameter();
-  auto oneParam = [&](const Scalar x) {
-    Eigen::MatrixXd p(1, 1);
-    p(0, 0) = x;
-    return p;
-  };
-  if (name == "IndependentCopula")
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::indep, 0);
-  if (name == "NormalCopula")
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::gaussian, 0, oneParam(params[0]));
-  if (name == "StudentCopula")
-  {
-    Eigen::MatrixXd p(2, 1);
-    p(0, 0) = params[1];
-    p(1, 0) = params[0];
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::student, 0, p);
-  }
-  if (name == "ClaytonCopula")
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::clayton, rotation, oneParam(params[0]));
-  if (name == "GumbelCopula")
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::gumbel, rotation, oneParam(params[0]));
-  if (name == "Joe93Copula")
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::joe, rotation, oneParam(params[0]));
-  if (name == "FrankCopula")
-    return vinecopulib::Bicop(vinecopulib::BicopFamily::frank, rotation, oneParam(params[0]));
-  throw InvalidArgumentException(HERE) << "VineCopulaFactory: unsupported pair-copula family " << name;
-}
 
 } // anonymous namespace
 
@@ -423,7 +365,7 @@ VineCopulaFactory * VineCopulaFactory::clone() const
 /* Dissmann sequential fitting following skfolio's VineCopula:
  * tree-by-tree maximum spanning tree on |Kendall's tau| of the
  * pseudo-observations, pair-copula selection by AIC among itau fits. */
-Distribution VineCopulaFactory::build(const Sample & sample) const
+VineCopula VineCopulaFactory::buildAsVineCopula(const Sample & sample) const
 {
   const UnsignedInteger dimension = sample.getDimension();
   const UnsignedInteger size = sample.getSize();
@@ -434,13 +376,10 @@ Distribution VineCopulaFactory::build(const Sample & sample) const
   for (UnsignedInteger i = 0; hasVarNames && i < dimension; ++i)
     for (UnsignedInteger j = i + 1; j < dimension; ++j)
       if (varNames[i] == varNames[j]) hasVarNames = false;
-  auto finish = [&](Distribution result) {
+  auto finish = [&](VineCopula result) {
     if (hasVarNames) result.setDescription(varNames);
     return result;
   };
-
-  if (dimension == 1 || size < 2)
-    return finish(IndependentCopula(dimension));
 
   // Pseudo-observations: use the sample as-is when it already lies in
   // [0, 1]^d (copula sample); otherwise rank-transform each column.
@@ -469,130 +408,117 @@ Distribution VineCopulaFactory::build(const Sample & sample) const
     }
   }
 
-  std::vector<std::vector<EdgeFit>> levels;
+  const Description varNamesOrDefault = hasVarNames ? varNames : Description::BuildDefault(dimension, "X");
+
+  if (dimension == 1)
+  {
+    VineCopula result(1);
+    return finish(result);
+  }
+
+  // D-vine order: greedy maximum spanning path on |Kendall's tau| of
+  // the root pseudo-observations, starting from the strongest pair.
+  std::vector<std::vector<double>> tauMatrix(dimension, std::vector<double>(dimension, 0.0));
+  for (UnsignedInteger i = 0; i < dimension; ++i)
+    for (UnsignedInteger j = i + 1; j < dimension; ++j)
+      tauMatrix[i][j] = tauMatrix[j][i] = std::abs(kendallTau(rootPseudos[i], rootPseudos[j]));
+  std::vector<UnsignedInteger> order;
+  {
+    UnsignedInteger bestI = 0;
+    UnsignedInteger bestJ = 1;
+    for (UnsignedInteger i = 0; i < dimension; ++i)
+      for (UnsignedInteger j = i + 1; j < dimension; ++j)
+        if (tauMatrix[i][j] > tauMatrix[bestI][bestJ])
+        {
+          bestI = i;
+          bestJ = j;
+        }
+    order = {bestI, bestJ};
+    std::vector<Bool> used(dimension, false);
+    used[bestI] = true;
+    used[bestJ] = true;
+    while (order.size() < dimension)
+    {
+      Bool prepend = true;
+      UnsignedInteger bestVar = 0;
+      double bestWeight = -1.0;
+      for (UnsignedInteger v = 0; v < dimension; ++v)
+      {
+        if (used[v]) continue;
+        const double wFront = tauMatrix[order.front()][v];
+        if (wFront > bestWeight)
+        {
+          bestWeight = wFront;
+          bestVar = v;
+          prepend = true;
+        }
+        const double wBack = tauMatrix[order.back()][v];
+        if (wBack > bestWeight)
+        {
+          bestWeight = wBack;
+          bestVar = v;
+          prepend = false;
+        }
+      }
+      if (prepend) order.insert(order.begin(), bestVar);
+      else order.push_back(bestVar);
+      used[bestVar] = true;
+    }
+  }
+
+  // Sequential D-vine fitting: forced edges along the path, pseudo-
+  // observations propagated with the fitted pair-copulas' h-functions.
+  VineEdgeCollection graphEdges;
   std::vector<EdgeFit> prevEdges;
   for (UnsignedInteger level = 0; level + 1 < dimension; ++level)
   {
-    const UnsignedInteger nnodes = (level == 0) ? dimension : static_cast<UnsignedInteger>(prevEdges.size());
-    struct Candidate
-    {
-      UnsignedInteger i;
-      UnsignedInteger j;
-      double weight;
-      std::vector<double> u;
-      std::vector<double> v;
-      UnsignedInteger shared = 0;
-    };
-    std::vector<Candidate> candidates;
-    for (UnsignedInteger i = 0; i < nnodes; ++i)
-    {
-      for (UnsignedInteger j = i + 1; j < nnodes; ++j)
-      {
-        Candidate cand;
-        cand.i = i;
-        cand.j = j;
-        if (level == 0)
-        {
-          cand.u = rootPseudos[i];
-          cand.v = rootPseudos[j];
-        }
-        else
-        {
-          const EdgeFit & e1 = prevEdges[i];
-          const EdgeFit & e2 = prevEdges[j];
-          const Bool share1 = (e1.end1 == e2.end1 || e1.end1 == e2.end2);
-          const Bool share2 = (e1.end2 == e2.end1 || e1.end2 == e2.end2);
-          if (share1 == share2) continue;  // proximity condition: exactly one shared node
-          cand.shared = share1 ? e1.end1 : e1.end2;
-          cand.u = share1 ? e1.condVgivenU : e1.condUgivenV;
-          cand.v = (cand.shared == e2.end1) ? e2.condVgivenU : e2.condUgivenV;
-        }
-        cand.weight = std::abs(kendallTau(cand.u, cand.v));
-        candidates.push_back(std::move(cand));
-      }
-    }
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate & a, const Candidate & b) {
-      if (a.weight != b.weight) return a.weight > b.weight;
-      if (a.i != b.i) return a.i < b.i;
-      return a.j < b.j;
-    });
-    DSU dsu(nnodes);
-    std::vector<Candidate> selected;
-    for (Candidate & cand : candidates)
-    {
-      if (dsu.unite(cand.i, cand.j)) selected.push_back(std::move(cand));
-      if (selected.size() == nnodes - 1) break;
-    }
-    std::sort(selected.begin(), selected.end(), [](const Candidate & a, const Candidate & b) {
-      if (a.i != b.i) return a.i < b.i;
-      return a.j < b.j;
-    });
-
     std::vector<EdgeFit> levelEdges;
-    for (const Candidate & cand : selected)
+    for (UnsignedInteger e = 0; e + 1 + level < dimension; ++e)
     {
       EdgeFit edge;
-      edge.end1 = cand.i;
-      edge.end2 = cand.j;
-      edge.u = cand.u;
-      edge.v = cand.v;
+      edge.conditioned = {order[e], order[e + level + 1]};
+      for (UnsignedInteger k = e + 1; k < e + level + 1; ++k)
+        edge.conditioning.push_back(order[k]);
+      edge.end1 = e;
+      edge.end2 = e + 1;
       if (level == 0)
       {
-        edge.conditioned = {cand.i, cand.j};
+        edge.u = rootPseudos[order[e]];
+        edge.v = rootPseudos[order[e + 1]];
       }
       else
       {
-        const EdgeFit & e1 = prevEdges[cand.i];
-        const EdgeFit & e2 = prevEdges[cand.j];
-        const std::vector<UnsignedInteger> all1 = allVars(e1);
-        const std::vector<UnsignedInteger> all2 = allVars(e2);
-        for (UnsignedInteger var : all1)
-          if (std::find(all2.begin(), all2.end(), var) == all2.end())
-            edge.conditioned.push_back(var);
-        for (UnsignedInteger var : all2)
-          if (std::find(all1.begin(), all1.end(), var) == all1.end())
-            edge.conditioned.push_back(var);
-        for (UnsignedInteger var : all1)
-          if (std::find(all2.begin(), all2.end(), var) != all2.end())
-            edge.conditioning.push_back(var);
-        std::sort(edge.conditioning.begin(), edge.conditioning.end());
-        if (edge.conditioned.size() != 2)
-          throw InvalidArgumentException(HERE) << "VineCopulaFactory: invalid vine structure";
+        edge.u = prevEdges[e].condUgivenV;
+        edge.v = prevEdges[e + 1].condVgivenU;
       }
-      const PairFit fit = selectBivariate(cand.u, cand.v, allowRotations_);
+      const PairFit fit = selectBivariate(edge.u, edge.v, allowRotations_);
       edge.base = fit.base;
       edge.copula = fit.copula;
       edge.rotation = fit.rotation;
       if (level + 2 < dimension)
         computeChildPseudos(edge);
+      VineEdge graphEdge;
+      graphEdge.first = varNamesOrDefault[edge.conditioned[0]];
+      graphEdge.second = varNamesOrDefault[edge.conditioned[1]];
+      for (UnsignedInteger var : edge.conditioning)
+        graphEdge.conditioning.add(varNamesOrDefault[var]);
+      graphEdge.copula = edge.copula;
+      graphEdges.add(graphEdge);
       levelEdges.push_back(std::move(edge));
     }
-    levels.push_back(levelEdges);
     prevEdges = std::move(levelEdges);
   }
+  return VineCopula(varNamesOrDefault, graphEdges);
+}
 
-  if (native_ && dimension == 2)
-    return finish(levels[0][0].copula);
+Distribution VineCopulaFactory::build(const Sample & sample) const
+{
+  return buildAsVineCopula(sample).clone();
+}
 
-  std::vector<vinecopulib::RVineTrees::Tree> trees;
-  for (const std::vector<EdgeFit> & levelEdges : levels)
-  {
-    vinecopulib::RVineTrees::Tree tree;
-    for (const EdgeFit & edge : levelEdges)
-    {
-      std::vector<size_t> conditioning;
-      for (UnsignedInteger var : edge.conditioning) conditioning.push_back(var + 1);
-      tree.push_back(vinecopulib::RVineTrees::Edge(edge.conditioned[0] + 1, edge.conditioned[1] + 1,
-                                                   conditioning, toBicop(edge.base, edge.rotation)));
-    }
-    trees.push_back(std::move(tree));
-  }
-  vinecopulib::RVineTrees rt(dimension, trees);
-  const vinecopulib::RVineTrees::Decomposition decomposition = rt.to_struct_array();
-  vinecopulib::RVineStructure structure(rt);
-  Pointer<vinecopulib::Vinecop> p_vinecop = new vinecopulib::Vinecop(structure, decomposition.pair_copulas);
-  Distribution result = VinecopCopula(p_vinecop);
-  return finish(result);
+VineCopula VineCopulaFactory::buildAsVineCopula() const
+{
+  return VineCopula();
 }
 
 
@@ -608,19 +534,14 @@ String VineCopulaFactory::__repr__() const
 void VineCopulaFactory::save(Advocate & adv) const
 {
   DistributionFactoryImplementation::save(adv);
-  adv.saveAttribute("native_", native_);
+  adv.saveAttribute("allowRotations_", allowRotations_);
 }
 
 /* Method load() reloads the object from the StorageManager */
 void VineCopulaFactory::load(Advocate & adv)
 {
   DistributionFactoryImplementation::load(adv);
-  adv.loadAttribute("native_", native_);
-}
-
-void VineCopulaFactory::setNative(const Bool native)
-{
-  native_ = native;
+  adv.loadAttribute("allowRotations_", allowRotations_);
 }
 
 void VineCopulaFactory::setAllowRotations(const OT::Bool allowRotations)
@@ -630,4 +551,3 @@ void VineCopulaFactory::setAllowRotations(const OT::Bool allowRotations)
 
 } /* namespace OTVINE */
 
-#endif /* OTVINE_HAVE_VINECOPULIB */

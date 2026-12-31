@@ -1,5 +1,13 @@
 %feature("docstring") OTVINE::VineCopulaFactory
-"Estimator for R-vine copulas.
+"Estimator for D-vine copulas returning native VineCopula objects.
+
+Fitting follows Dissmann's sequential algorithm (as in skfolio's
+VineCopula): the D-vine order is a maximum spanning path by
+|Kendall's tau|, then pair-copulas are fitted tree by tree with
+pseudo-observations propagated through the fitted h-functions.
+Each pair-copula is selected by AIC among maximum-likelihood fits
+of Gaussian, Student, Clayton, Gumbel, Joe93 and Frank candidates
+(independence is accepted on a Kendall tau test).
 
 Examples
 --------
@@ -11,24 +19,24 @@ Examples
 
 Notes
 -----
-Fitting follows Dissmann's sequential algorithm (as in skfolio's
-VineCopula): maximum spanning tree by Kendall's tau at each tree
-level, pair-copulas selected by AIC among maximum-likelihood fits of
-Gaussian, Student, Clayton, Gumbel, Joe93 and Frank candidates.
-
 https://www.math.cit.tum.de/math/forschung/gruppen/statistics/vine-copula-models/
 "
 
 // ---------------------------------------------------------------------
 
-%feature("docstring") OTVINE::VineCopulaFactory::setNative
-"Native distributions flag accessor.
+%feature("docstring") OTVINE::VineCopulaFactory::buildAsVineCopula
+"Build a VineCopula from a sample, returning the full VineCopula type.
 
 Parameters
 ----------
-native : bool
-    Whether to return native OpenTURNS copulas for bivariate
-    samples (instead of VinecopCopula)."
+sample : :class:`~openturns.Sample`
+    Sample from which the copula is estimated.
+
+Returns
+-------
+copula : :class:`~otvine.VineCopula`
+    The fitted D-vine copula.
+"
 
 // ---------------------------------------------------------------------
 

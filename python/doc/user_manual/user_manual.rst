@@ -8,6 +8,7 @@ API Reference
     :template: class.rst_t
   
     VineCopulaFactory
+    VinecopFactory
     VineCopula
     VineEdge
     RotatedCopula

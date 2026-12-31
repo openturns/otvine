@@ -55,7 +55,7 @@ endmacro ()
 if (OTVINE_HAVE_VINECOPULIB)
   list (APPEND CMAKE_SWIG_FLAGS "-DOTVINE_HAVE_VINECOPULIB")
   set (OTVINE_SWIG_VINECOPULIB_FILES VinecopCopula.i VinecopCopula_doc.i
-                                     VineCopulaFactory.i VineCopulaFactory_doc.i)
+                                     VinecopFactory.i VinecopFactory_doc.i)
 endif ()
 
 ot_add_python_module( ${PACKAGE_NAME} ${PACKAGE_NAME}_module.i
@@ -63,6 +63,7 @@ ot_add_python_module( ${PACKAGE_NAME} ${PACKAGE_NAME}_module.i
                       Joe93Copula.i Joe93Copula_doc.i
                       TawnCopula.i TawnCopula_doc.i
                       VineCopula.i VineCopula_doc.i
+                      VineCopulaFactory.i VineCopulaFactory_doc.i
                       ${OTVINE_SWIG_VINECOPULIB_FILES}
                     )
 

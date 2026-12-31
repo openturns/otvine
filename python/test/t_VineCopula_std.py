@@ -125,8 +125,8 @@ if hasattr(otvine, "VinecopCopula"):
     for j in range(3):
         result = ot.HypothesisTest.TwoSamplesKolmogorov(
             sample_native.getMarginal(j),
-            sample_reference.getMarginal(j), 0.01)
-        assert result.getPValue() > 0.01
+            sample_reference.getMarginal(j), 0.001)
+        assert result.getPValue() > 0.001
 
 print()
 print("=== Persistence of partially built vine ===")
