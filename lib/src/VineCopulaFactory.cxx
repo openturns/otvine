@@ -27,7 +27,6 @@
 #include <openturns/PersistentObjectFactory.hxx>
 #include <openturns/ClaytonCopula.hxx>
 #include <openturns/GumbelCopula.hxx>
-#include <openturns/FrankCopula.hxx>
 #include <openturns/IndependentCopula.hxx>
 #include <openturns/NormalCopula.hxx>
 #include <openturns/SpecFunc.hxx>
@@ -181,35 +180,56 @@ double goldenMinimize(F && f, double a, double b, const double tol = 1e-4)
   return 0.5 * (a + b);
 }
 
-// One-parameter family fitted by bounded MLE of theta for each
-// allowed rotation (skfolio's itau=False path); best log-likelihood wins.
-PairFit fitFamilyMLE(const std::function<Distribution(double)> & makeBase, const double lo, const double hi,
-                     const std::vector<double> & u, const std::vector<double> & v, const Bool allowRotations)
+// Rotation minimizing the negative log-likelihood at a fixed theta
+// (skfolio's _select_rotation_itau).
+int selectRotation(const Distribution & base, const std::vector<double> & u, const std::vector<double> & v,
+                   const Bool allowRotations)
 {
-  PairFit best;
+  int bestRotation = 0;
+  double bestLogLik = -1e300;
   const int rotations[] = {0, 90, 180, 270};
   for (int rotation : rotations)
   {
     if (rotation != 0 && !allowRotations) continue;
-    auto negLogLik = [&](const double theta) {
-      try
-      {
-        return -logLikelihood(applyRotation(makeBase(theta), rotation), u, v);
-      }
-      catch (...)
-      {
-        return 1e300;
-      }
-    };
-    const double theta = goldenMinimize(negLogLik, lo, hi);
-    PairFit fit = makeFit(makeBase(theta), rotation, 1, u, v);
-    if (fit.logLik > best.logLik) best = fit;
+    const double ll = logLikelihood(applyRotation(base, rotation), u, v);
+    if (ll > bestLogLik)
+    {
+      bestLogLik = ll;
+      bestRotation = rotation;
+    }
   }
-  return best;
+  return bestRotation;
+}
+
+// Kendall's tau of the Archimedean Joe copula (digamma formula, cf. skfolio).
+Scalar joeTau(const Scalar theta)
+{
+  const double gamma = 0.5772156649015328606;
+  double th = theta;
+  if (std::abs(th - 2.0) < 1e-7) th += 1e-7;  // removable singularity at theta = 2
+  return 1.0 + (2.0 / (2.0 - th)) * ((1.0 - gamma) - SpecFunc::DiGamma(2.0 / th + 1.0));
+}
+
+Scalar joeThetaFromTau(const Scalar tauAbs)
+{
+  const Scalar lo = 1.005;
+  const Scalar hi = 20.0;
+  const Scalar fa = joeTau(lo) - tauAbs;
+  const Scalar fb = joeTau(hi) - tauAbs;
+  if (fa * fb > 0) return std::abs(fa) < std::abs(fb) ? lo : hi;
+  Scalar a = lo;
+  Scalar b = hi;
+  for (UnsignedInteger it = 0; it < 100; ++it)
+  {
+    const Scalar mid = 0.5 * (a + b);
+    if ((joeTau(a) - tauAbs) * (joeTau(mid) - tauAbs) <= 0) b = mid;
+    else a = mid;
+  }
+  return 0.5 * (a + b);
 }
 
 // Bivariate pair-copula selection following skfolio's
-// select_bivariate_copula: independence test, then MLE fits of the
+// select_bivariate_copula: independence test, then itau fits of the
 // candidates with rotation selection, lowest AIC wins.
 PairFit selectBivariate(const std::vector<double> & uIn, const std::vector<double> & vIn,
                         const Bool allowRotations)
@@ -233,24 +253,13 @@ PairFit selectBivariate(const std::vector<double> & uIn, const std::vector<doubl
     u[i] = clipPseudo(u[i]);
     v[i] = clipPseudo(v[i]);
   }
+  const Scalar absTau = std::min(std::abs(tau), Scalar(0.9999));
   std::vector<PairFit> candidates;
 
-  // Gaussian (bounded MLE for rho)
+  // Gaussian (itau)
   {
-    auto negLogLikRho = [&](const double rho) {
-      CorrelationMatrix R(2);
-      R(1, 0) = rho;
-      try
-      {
-        return -logLikelihood(NormalCopula(R), u, v);
-      }
-      catch (...)
-      {
-        return 1e300;
-      }
-    };
     CorrelationMatrix R(2);
-    R(1, 0) = goldenMinimize(negLogLikRho, -0.999, 0.999);
+    R(1, 0) = std::max(-0.999, std::min(0.999, std::sin(std::acos(-1.0) * tau / 2.0)));
     candidates.push_back(makeFit(NormalCopula(R), 0, 1, u, v));
   }
   // Student t (itau rho, bounded MLE for nu)
@@ -270,18 +279,24 @@ PairFit selectBivariate(const std::vector<double> & uIn, const std::vector<doubl
     const double nu = goldenMinimize(negLogLikNu, 2.0, 50.0);
     candidates.push_back(makeFit(StudentCopula(nu, R), 0, 2, u, v));
   }
-  // Clayton (MLE theta per rotation)
-  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(ClaytonCopula(theta)); },
-                                    1e-4, 50.0, u, v, allowRotations));
-  // Gumbel (MLE theta per rotation)
-  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(GumbelCopula(theta)); },
-                                    1.0001, 80.0, u, v, allowRotations));
-  // Joe93 (MLE theta per rotation)
-  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(Joe93Copula(std::max(1.0001, theta))); },
-                                    1.0, 20.0, u, v, allowRotations));
-  // Frank (MLE theta per rotation)
-  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(FrankCopula(theta)); },
-                                    1e-3, 50.0, u, v, allowRotations));
+  // Clayton (itau theta, rotation by likelihood)
+  {
+    const Scalar theta = std::max(1e-4, std::min(50.0, 2.0 * absTau / (1.0 - absTau)));
+    const Distribution base = ClaytonCopula(theta);
+    candidates.push_back(makeFit(base, selectRotation(base, u, v, allowRotations), 1, u, v));
+  }
+  // Gumbel (itau theta, rotation by likelihood)
+  {
+    const Scalar theta = std::max(1.0001, std::min(80.0, 1.0 / (1.0 - absTau)));
+    const Distribution base = GumbelCopula(theta);
+    candidates.push_back(makeFit(base, selectRotation(base, u, v, allowRotations), 1, u, v));
+  }
+  // Joe93 (itau theta by digamma inversion, rotation by likelihood)
+  {
+    const Scalar theta = joeThetaFromTau(absTau);
+    const Distribution base = Joe93Copula(theta);
+    candidates.push_back(makeFit(base, selectRotation(base, u, v, allowRotations), 1, u, v));
+  }
 
   PairFit best = candidates[0];
   for (UnsignedInteger i = 1; i < candidates.size(); ++i)
