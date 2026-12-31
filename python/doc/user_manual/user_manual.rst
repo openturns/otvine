@@ -15,3 +15,4 @@ API Reference
     TawnCopula
     Joe93Copula
     JohnsonSU
+    JohnsonSUFactory

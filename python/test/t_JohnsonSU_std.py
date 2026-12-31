@@ -49,6 +49,30 @@ sample = dist.getSample(100)
 assert sample.getSize() == 100
 assert sample.getDimension() == 1
 
+# Test factory (Cobyla MLE on scaled parameters)
+factory = otvine.JohnsonSUFactory()
+print(factory)
+ot.RandomGenerator.SetSeed(42)
+fitted = factory.buildAsJohnsonSU(dist.getSample(10000))
+print(fitted)
+for got, expected in zip(fitted.getParameter(), [0.5, 1.5, 0.1, 2.0]):
+    ott.assert_almost_equal(got, expected, 0.0, 0.1)
+assert isinstance(factory.build(dist.getSample(1000)), ot.Distribution)
+moments_params = factory.buildMethodOfMoments(dist.getSample(1000)).getParameter()
+print(moments_params)
+assert moments_params[1] == 1.0
+assert all(abs(value) < 1e6 for value in moments_params)
+ott.assert_almost_equal(factory.buildAsJohnsonSU([0.5, 1.5, 0.1, 2.0]).getParameter(),
+                        [0.5, 1.5, 0.1, 2.0])
+ott.assert_almost_equal(factory.buildAsJohnsonSU().getParameter(), [0.0, 1.0, 0.0, 1.0])
+for bad_sample in [ot.Sample([[1.0], [1.0], [1.0]]),
+                   ot.Sample([[1.0, 2.0], [2.0, 3.0], [3.0, 1.0]])]:
+    try:
+        factory.buildAsJohnsonSU(bad_sample)
+        raise AssertionError("expected an exception")
+    except TypeError:
+        pass
+
 # Test validation
 ot.Log.Show(ot.Log.TRACE)
 validation = ott.DistributionValidation(dist)

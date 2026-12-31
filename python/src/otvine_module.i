@@ -21,6 +21,7 @@
 %include RotatedCopula.i
 %include Joe93Copula.i
 %include JohnsonSU.i
+%include JohnsonSUFactory.i
 %include TawnCopula.i
 %include VineCopula.i
 %include VineCopulaFactory.i

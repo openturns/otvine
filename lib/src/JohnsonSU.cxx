@@ -110,6 +110,29 @@ Scalar JohnsonSU::computePDF(const Point & point) const
   return std::exp(computeLogPDF(point));
 }
 
+/* Get the gradient of the log PDF */
+Point JohnsonSU::computeLogPDFGradient(const Point & point) const
+{
+  if (point.getDimension() != 1)
+    throw InvalidArgumentException(HERE) << "Error: the given point must have dimension=1, here dimension=" << point.getDimension();
+  const Scalar y = (point[0] - loc_) / scale_;
+  const Scalar w = std::asinh(y);
+  const Scalar z = a_ + b_ * w;
+  const Scalar sqrt1py2 = std::sqrt(1.0 + y * y);
+  Point gradient(4);
+  gradient[0] = -z;
+  gradient[1] = 1.0 / b_ - z * w;
+  gradient[2] = (y / (1.0 + y * y) + z * b_ / sqrt1py2) / scale_;
+  gradient[3] = (-1.0 / (1.0 + y * y) + y * z * b_ / sqrt1py2) / scale_;
+  return gradient;
+}
+
+/* Get the gradient of the PDF */
+Point JohnsonSU::computePDFGradient(const Point & point) const
+{
+  return computePDF(point) * computeLogPDFGradient(point);
+}
+
 /* Get the CDF of the distribution */
 Scalar JohnsonSU::computeCDF(const Point & point) const
 {

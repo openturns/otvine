@@ -78,6 +78,12 @@ public:
   /** Compute the entropy of the distribution */
   OT::Scalar computeEntropy() const override;
 
+  /** Get the gradient of the log PDF */
+  OT::Point computeLogPDFGradient(const OT::Point & point) const override;
+
+  /** Get the gradient of the PDF */
+  OT::Point computePDFGradient(const OT::Point & point) const override;
+
   /** Moments */
   OT::Point getMean() const override;
   OT::CovarianceMatrix getCovariance() const override;
