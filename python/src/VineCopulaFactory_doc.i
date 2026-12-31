@@ -5,8 +5,8 @@ Fitting follows Dissmann's sequential algorithm (as in skfolio's
 VineCopula): maximum spanning tree by Kendall's tau at each tree
 level, then pair-copulas are fitted tree by tree with
 pseudo-observations propagated through the fitted h-functions.
-Each pair-copula is selected by AIC among maximum-likelihood fits
-of Gaussian, Student, Clayton, Gumbel, Joe93 and Frank candidates
+Each pair-copula is selected by AIC among Kendall tau-inversion
+fits of Gaussian, Student, Clayton, Gumbel and Joe93 candidates
 (independence is accepted on a Kendall tau test). Use
 ``buildDVine`` for the D-vine variant (maximum spanning path).
 
