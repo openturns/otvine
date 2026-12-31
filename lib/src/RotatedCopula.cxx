@@ -31,6 +31,63 @@ CLASSNAMEINIT(RotatedCopula)
 
 static Factory<RotatedCopula> Factory_RotatedCopula;
 
+namespace
+{
+
+// Whether the (base) copula is exchangeable by construction.
+Bool isExchangeableCopula(const Distribution & copula)
+{
+  const String name = copula.getImplementation()->getClassName();
+  if (name == "TawnCopula" || name == "JoeCopula")
+  {
+    const Point parameter = copula.getParameter();
+    return parameter.getSize() == 3 && parameter[1] == parameter[2];
+  }
+  if (name == "RotatedCopula")
+  {
+    const RotatedCopula * p_rotated = dynamic_cast<const RotatedCopula *>(copula.getImplementation().get());
+    return p_rotated && (p_rotated->getRotation() % 180 == 0) && isExchangeableCopula(p_rotated->getCopula());
+  }
+  return name == "AliMikhailHaqCopula" || name == "ClaytonCopula"
+      || name == "FarlieGumbelMorgensternCopula" || name == "FrankCopula"
+      || name == "GalambosCopula" || name == "GumbelCopula"
+      || name == "IndependentCopula" || name == "Joe93Copula"
+      || name == "MinCopula" || name == "NormalCopula"
+      || name == "PlackettCopula" || name == "StudentCopula";
+}
+
+// P(second variable <= x | first variable = y) for a bivariate copula
+Scalar condCDF2(const Distribution & base, const Scalar x, const Scalar y)
+{
+  if (x <= 0.0) return 0.0;
+  if (x >= 1.0) return 1.0;
+  return SpecFunc::Clip01(base.computeConditionalCDF(x, Point(1, y)));
+}
+
+// P(first variable <= x | second variable = y) for a bivariate copula
+Scalar condCDF1(const Distribution & base, const Scalar x, const Scalar y)
+{
+  if (x <= 0.0) return 0.0;
+  if (x >= 1.0) return 1.0;
+  if (isExchangeableCopula(base)) return condCDF2(base, x, y);
+  const Scalar h = 1e-6;
+  const Scalar y0 = std::max(0.0, y - h);
+  const Scalar y1 = std::min(1.0, y + h);
+  return SpecFunc::Clip01((base.computeCDF(Point({x, y1}))
+                           - base.computeCDF(Point({x, y0}))) / (y1 - y0));
+}
+
+// Quantile of the second variable given the first (exchangeability of
+// the base makes this usable for the other direction as well)
+Scalar condQuantile2(const Distribution & base, const Scalar q, const Scalar y)
+{
+  if (q <= 0.0) return 0.0;
+  if (q >= 1.0) return 1.0;
+  return SpecFunc::Clip01(base.computeConditionalQuantile(q, Point(1, y)));
+}
+
+} // namespace
+
 
 /* Default constructor */
 RotatedCopula::RotatedCopula()
@@ -230,19 +287,56 @@ Bool RotatedCopula::isContinuous() const
 /* Compute the CDF of Xi | X1, ..., Xi-1. x = Xi, y = (X1,...,Xi-1) */
 Scalar RotatedCopula::computeConditionalCDF(const Scalar x, const Point & y) const
 {
-  if (rotation_ == 0)
-    return copula_.computeConditionalCDF(x, y);
-  else
+  if (y.getDimension() == 0) return SpecFunc::Clip01(x);
+  if (y.getDimension() != 1)
     return DistributionImplementation::computeConditionalCDF(x, y);
+  // Analytical formulas from the base copula conditionals, with
+  // (A, B) the base pair and (U, V) the rotated pair:
+  //   90:  (A, B) = (V, 1-U)    180: (A, B) = (1-U, 1-V)
+  //   270: (A, B) = (1-V, U)
+  const Scalar u = y[0];
+  switch (rotation_)
+  {
+    case (0):
+      return SpecFunc::Clip01(copula_.computeConditionalCDF(x, y));
+    case (90):
+      return condCDF1(copula_, x, 1.0 - u);
+    case (180):
+      return 1.0 - condCDF2(copula_, 1.0 - x, 1.0 - u);
+    case (270):
+      return 1.0 - condCDF1(copula_, 1.0 - x, u);
+    default:
+      throw NotYetImplementedException(HERE) << "RotatedCopula invalid rotation";
+  }
 }
 
 /* Compute the quantile of Xi | X1, ..., Xi-1, i.e. x such that CDF(x|y) = q with x = Xi, y = (X1,...,Xi-1) */
 Scalar RotatedCopula::computeConditionalQuantile(const Scalar q, const Point & y) const
 {
-  if (rotation_ == 0)
-    return copula_.computeConditionalQuantile(q, y);
-  else
+  if (y.getDimension() == 0) return SpecFunc::Clip01(q);
+  if (y.getDimension() != 1)
     return DistributionImplementation::computeConditionalQuantile(q, y);
+  const Scalar u = y[0];
+  switch (rotation_)
+  {
+    case (0):
+      return SpecFunc::Clip01(copula_.computeConditionalQuantile(q, y));
+    case (90):
+      // Requires the first-variable conditional quantile of the base,
+      // available analytically only for exchangeable bases
+      if (isExchangeableCopula(copula_))
+        return condQuantile2(copula_, q, 1.0 - u);
+      break;
+    case (180):
+      return 1.0 - condQuantile2(copula_, 1.0 - q, 1.0 - u);
+    case (270):
+      if (isExchangeableCopula(copula_))
+        return 1.0 - condQuantile2(copula_, 1.0 - q, u);
+      break;
+    default:
+      throw NotYetImplementedException(HERE) << "RotatedCopula invalid rotation";
+  }
+  return DistributionImplementation::computeConditionalQuantile(q, y);
 }
 
 OT::UnsignedInteger RotatedCopula::getRotation() const
