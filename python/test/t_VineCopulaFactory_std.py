@@ -49,8 +49,8 @@ check_family(ot.GumbelCopula(), "GumbelCopula", [0, 90, 180, 270])
 # clayton
 check_family(ot.ClaytonCopula(2.0), "ClaytonCopula", [0, 90, 180, 270])
 
-# frank (90 and 270 rotations coincide for Frank)
-check_family(ot.FrankCopula(3.0), "FrankCopula", [0, 90, 180])
+# frank (90 and 270 rotations coincide for Frank, as does 180 with 0)
+check_family(ot.FrankCopula(3.0), "FrankCopula", [0, 90])
 
 # joe93
 check_family(otvine.Joe93Copula(2.0), "Joe93Copula", [0, 90, 180, 270])
@@ -69,3 +69,11 @@ for u in sample[:5]:
     ratio = distribution.computePDF(u) / trueCopula.computePDF(u)
     assert 0.5 < ratio < 2.0
 assert distribution.getSample(10).getDimension() == 3
+
+# D-vine variant
+distribution_dvine = factory.buildDVine(sample)
+print(distribution_dvine)
+assert distribution_dvine.getDimension() == 3
+for u in sample[:5]:
+    ratio = distribution_dvine.computePDF(u) / trueCopula.computePDF(u)
+    assert 0.5 < ratio < 2.0

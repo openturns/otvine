@@ -61,7 +61,7 @@ namespace
 Bool isExchangeable(const Distribution & copula)
 {
   const String name = copula.getImplementation()->getClassName();
-  if (name == "TawnCopula")
+  if (name == "TawnCopula" || name == "JoeCopula")
   {
     const Point parameter = copula.getParameter();
     return parameter.getSize() == 3 && parameter[1] == parameter[2];
@@ -74,7 +74,7 @@ Bool isExchangeable(const Distribution & copula)
   return name == "AliMikhailHaqCopula" || name == "ClaytonCopula"
       || name == "FarlieGumbelMorgensternCopula" || name == "FrankCopula"
       || name == "GalambosCopula" || name == "GumbelCopula"
-      || name == "IndependentCopula" || name == "JoeCopula"
+      || name == "IndependentCopula" || name == "Joe93Copula"
       || name == "MinCopula" || name == "NormalCopula"
       || name == "PlackettCopula" || name == "StudentCopula";
 }
@@ -85,6 +85,22 @@ std::vector<Bool> exchangeableFlags(const PersistentCollection<Distribution> & c
   for (UnsignedInteger i = 0; i < collection.getSize(); ++i)
     flags[i] = isExchangeable(collection[i]);
   return flags;
+}
+
+// Transposed copula C^T(u, v) = C(v, u), representable for exchangeable
+// copulas (unchanged) and for rotations of exchangeable copulas
+// (90 <-> 270); throws otherwise.
+Distribution transposedCopula(const Distribution & copula)
+{
+  if (isExchangeable(copula)) return copula;
+  const RotatedCopula * p_rotated = dynamic_cast<const RotatedCopula *>(copula.getImplementation().get());
+  if (p_rotated && isExchangeable(p_rotated->getCopula()))
+  {
+    const UnsignedInteger rotation = p_rotated->getRotation() % 360;
+    if (rotation == 90 || rotation == 270)
+      return RotatedCopula(p_rotated->getCopula(), static_cast<SignedInteger>(360 - rotation));
+  }
+  throw InvalidArgumentException(HERE) << "VineCopula: cannot transpose non-exchangeable copula " << copula.getImplementation()->getClassName();
 }
 
 std::vector<UnsignedInteger> orderFromFirstTree(const std::vector<Indices> & arcBuffer, const UnsignedInteger d);
@@ -225,10 +241,7 @@ VineCopula::VineCopula(const Description & names, const VineEdgeCollection & edg
     {
       const PeelLocation & loc = peel.locations[t][e];
       const Distribution & srcCopula = copulasByLevel[loc.tree][loc.edge];
-      if (loc.flipped && !isExchangeable(srcCopula))
-        throw InvalidArgumentException(HERE) << "VineCopula: edge (" << trees[loc.tree][loc.edge].a << ", " << trees[loc.tree][loc.edge].b
-            << ") is supplied in reverse orientation and its copula is not exchangeable";
-      copulaCollection_[arcIndex(t, e, d)] = srcCopula;
+      copulaCollection_[arcIndex(t, e, d)] = loc.flipped ? transposedCopula(srcCopula) : srcCopula;
     }
   }
   arcBuffer_ = suppliedPairs;
@@ -600,7 +613,7 @@ Scalar hinv1Samp(const Distribution & copula, const Scalar p, const Scalar q, co
 {
   Scalar lo = 0.0;
   Scalar hi = 1.0;
-  for (UnsignedInteger it = 0; it < 80; ++it)
+  for (UnsignedInteger it = 0; it < 50; ++it)
   {
     const Scalar mid = 0.5 * (lo + hi);
     if (hfunc1(copula, mid, q, exchangeable) < p) lo = mid;
@@ -1004,7 +1017,7 @@ Scalar hfunc1_inv(const Distribution & copula, const Scalar q, const Scalar v, c
     return hfunc2_inv(copula, q, v);
   Scalar lo = 0.0;
   Scalar hi = 1.0;
-  for (UnsignedInteger it = 0; it < 80; ++it)
+  for (UnsignedInteger it = 0; it < 50; ++it)
   {
     const Scalar mid = 0.5 * (lo + hi);
     if (hfunc1(copula, mid, v, exchangeable) < q) lo = mid;
@@ -1102,10 +1115,8 @@ void VineCopula::buildMatrix()
           const Bool forward = (arc[0] == left && arc[1] == right);
           const Bool backward = (arc[0] == right && arc[1] == left);
           if (!forward && !backward) continue;
-          if (backward && !isExchangeable(copulaCollection_[supplied]))
-            throw InvalidArgumentException(HERE) << "VineCopula::buildMatrix: arc [" << arc[0] << ", " << arc[1]
-                << "] is supplied in reverse orientation and its copula is not exchangeable";
-          reordered[arcIndex(tree, p, d)] = copulaCollection_[supplied];
+          reordered[arcIndex(tree, p, d)] = backward ? transposedCopula(copulaCollection_[supplied])
+                                                     : copulaCollection_[supplied];
           found = true;
           break;
         }

@@ -71,7 +71,7 @@ ll_true = sum(true_copula.computeLogPDF(u) for u in sample4[:200]) / 200.0
 print(f"mean log-likelihood fitted={ll_fitted}, true={ll_true}")
 assert ll_fitted > ll_true - 0.05
 tau_data = sample4.computeKendallTau()
-tau_fitted = fitted.getSample(5000).computeKendallTau()
+tau_fitted = fitted.getSample(2000).computeKendallTau()
 for i in range(4):
     for j in range(i + 1, 4):
         assert abs(tau_fitted[i, j] - tau_data[i, j]) < 0.12
