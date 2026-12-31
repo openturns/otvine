@@ -24,6 +24,8 @@
 #include <openturns/DistributionImplementation.hxx>
 #include <openturns/Distribution.hxx>
 
+#include <ostream>
+
 #include "otvine/otvineprivate.hxx"
 
 namespace OTVINE
@@ -37,6 +39,49 @@ namespace OTVINE
  */
 typedef OT::Collection<OT::Distribution> DistributionCollection;
 
+/**
+ * @struct VineEdge
+ *
+ * A pair-copula edge of a vine, identified by component names:
+ * the copula of (first, second) conditional on conditioning.
+ */
+struct OTVINE_API VineEdge
+{
+  OT::String first;
+  OT::String second;
+  OT::Description conditioning;
+  OT::Distribution copula;
+
+  VineEdge();
+  VineEdge(const OT::String & first, const OT::String & second,
+           const OT::Description & conditioning, const OT::Distribution & copula);
+};
+
+typedef OT::Collection<VineEdge> VineEdgeCollection;
+
+inline OT::Bool operator ==(const VineEdge & a, const VineEdge & b)
+{
+  return a.first == b.first && a.second == b.second
+      && a.conditioning == b.conditioning && a.copula == b.copula;
+}
+
+inline OT::Bool operator !=(const VineEdge & a, const VineEdge & b)
+{
+  return !(a == b);
+}
+
+inline std::ostream & operator <<(std::ostream & out, const VineEdge & edge)
+{
+  out << "(" << edge.first << ", " << edge.second << " | " << edge.conditioning << ", " << edge.copula << ")";
+  return out;
+}
+
+inline OT::OStream & operator <<(OT::OStream & out, const VineEdge & edge)
+{
+  out << "(" << edge.first << ", " << edge.second << " | " << edge.conditioning << ", " << edge.copula << ")";
+  return out;
+}
+
 class OTVINE_API VineCopula
   : public OT::DistributionImplementation
 {
@@ -46,8 +91,10 @@ public:
   /** Default constructor */
   VineCopula();
   explicit VineCopula(const OT::UnsignedInteger dimension);
+  explicit VineCopula(const OT::Description & names);
   VineCopula(const OT::Matrix & matrix,
              const OT::Collection<OT::Distribution> & copulaCollection);
+  VineCopula(const OT::Description & names, const VineEdgeCollection & edges);
 
   /** Virtual constructor method */
   VineCopula * clone() const override;
@@ -104,6 +151,18 @@ public:
 
   /** Add a pair-copula to the vine */
   void addEdge(const OT::Indices & indices, const OT::Distribution & distribution);
+
+  /** Add a pair-copula by component names */
+  void addEdge(const OT::String & first, const OT::String & second,
+               const OT::Description & conditioning, const OT::Distribution & distribution);
+
+  /** Component pool: names are stored in the Description */
+  OT::UnsignedInteger addComponent(const OT::String & name);
+  OT::UnsignedInteger getComponentId(const OT::String & name) const;
+  OT::String getComponentName(const OT::UnsignedInteger id) const;
+
+  /** Edges of the vine, by component names */
+  VineEdgeCollection getEdges() const;
 
   /** Accessor to the R-vine matrix */
   OT::Matrix getMatrix() const;

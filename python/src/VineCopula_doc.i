@@ -3,7 +3,8 @@ R"RAW(Vine copula (D-vine) built with a simplified syntax.
 
 This class implements a D-vine copula using native OpenTURNS distribution objects.
 It provides :meth:`addEdge` to incrementally build the vine by adding pair-copulas
-tree by tree.
+tree by tree, or can be constructed directly from a complete edge list
+(``VineCopula(names, edges)``) using named components.
 
 The first ``d - 1`` edges form the first tree and determine the D-vine order.
 The next ``d - 2`` edges form the second tree, and so on.
@@ -21,6 +22,11 @@ matrix : :class:`~openturns.Matrix`, optional
 copulas : sequence of :class:`~openturns.Distribution`, optional
     Bivariate pair-copulas in tree-by-tree order. Required with
     ``matrix``.
+names : sequence of str, optional
+    Component names forming the variable pool. Required with ``edges``.
+edges : sequence of :class:`~otvine.VineEdge`, optional
+    Complete edge list: each edge gives a conditioned pair, its
+    conditioning set and its pair-copula. Required with ``names``.
 
 Notes
 -----
@@ -74,7 +80,11 @@ R"RAW(Add a pair-copula to the vine.
 Parameters
 ----------
 indices : sequence of int
-    The two variable indices connected by this arc (0-based).
+    The two variable indices connected by this edge (0-based).
+    Alternatively, pass component names: ``addEdge(first, second,
+    conditioning, distribution)`` where ``first`` and ``second`` are
+    component names and ``conditioning`` is their conditioning set
+    (empty for first-tree edges).
 distribution : :class:`~openturns.Distribution`
     A bivariate copula describing the dependence.
 
@@ -94,5 +104,95 @@ Examples
 >>> copula.addEdge([0, 1], ot.FrankCopula(3.0))
 >>> copula.addEdge([1, 2], ot.GumbelCopula(2.0))
 >>> copula.addEdge([0, 2], ot.ClaytonCopula(1.5))
+)RAW"
+
+%feature("docstring") OTVINE::VineEdge
+R"RAW(An edge of a vine: a pair-copula between two conditioned components
+given a conditioning set.
+
+Parameters
+----------
+first : str
+    Name of the first conditioned component (the copula's first argument).
+second : str
+    Name of the second conditioned component.
+conditioning : sequence of str
+    Conditioning component names (empty for first-tree edges).
+copula : :class:`~openturns.Distribution`
+    The bivariate pair-copula.
+
+Examples
+--------
+>>> import openturns as ot
+>>> import otvine
+>>> edge = otvine.VineEdge("A", "C", ["B"], ot.ClaytonCopula(1.5))
+>>> edge.first, edge.second, edge.conditioning
+('A', 'C', [B])
+)RAW"
+
+%feature("docstring") OTVINE::VineCopula::addComponent
+R"RAW(Add a component to the variable pool.
+
+Only allowed before any edge has been added. The component name is
+stored in the distribution's description.
+
+Parameters
+----------
+name : str
+    The component name (must be distinct).
+
+Returns
+-------
+id : int
+    The component index (position in the pool).
+)RAW"
+
+%feature("docstring") OTVINE::VineCopula::getComponentId
+R"RAW(Resolve a component name to its index.
+
+Parameters
+----------
+name : str
+    The component name.
+
+Returns
+-------
+id : int
+    The component index.
+)RAW"
+
+%feature("docstring") OTVINE::VineCopula::getComponentName
+R"RAW(Name of a component.
+
+Parameters
+----------
+id : int
+    The component index.
+
+Returns
+-------
+name : str
+    The component name.
+)RAW"
+
+%feature("docstring") OTVINE::VineCopula::getEdges
+R"RAW(Edges of the vine, by component names.
+
+Returns
+-------
+edges : sequence of :class:`~otvine.VineEdge`
+    The edges in tree-by-tree order. For a complete vine this decode
+    requires a D-vine matrix.
+
+Examples
+--------
+>>> import openturns as ot
+>>> import otvine
+>>> copula = otvine.VineCopula(["A", "B", "C"],
+...     [otvine.VineEdge("A", "B", [], ot.FrankCopula(3.0)),
+...      otvine.VineEdge("B", "C", [], ot.GumbelCopula(2.0)),
+...      otvine.VineEdge("A", "C", ["B"], ot.ClaytonCopula(1.5))])
+>>> [(e.first, e.second, list(e.conditioning)) for e in copula.getEdges()]
+[('A', 'B', []), ('B', 'C', []), ('A', 'C', ['B'])]
 )RAW"
 

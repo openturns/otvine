@@ -9,5 +9,6 @@ API Reference
   
     VineCopulaFactory
     VineCopula
+    VineEdge
     RotatedCopula
     TawnCopula

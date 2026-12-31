@@ -40,6 +40,17 @@ CLASSNAMEINIT(VineCopula);
 
 static Factory<VineCopula> Factory_VineCopula;
 
+VineEdge::VineEdge() = default;
+
+VineEdge::VineEdge(const String & first_, const String & second_,
+                   const Description & conditioning_, const Distribution & copula_)
+  : first(first_)
+  , second(second_)
+  , conditioning(conditioning_)
+  , copula(copula_)
+{
+}
+
 namespace
 {
 
@@ -75,6 +86,11 @@ std::vector<Bool> exchangeableFlags(const PersistentCollection<Distribution> & c
   return flags;
 }
 
+std::vector<UnsignedInteger> orderFromFirstTree(const std::vector<Indices> & arcBuffer, const UnsignedInteger d);
+UnsignedInteger vinePosition(const std::vector<UnsignedInteger> & order, const UnsignedInteger variable);
+UnsignedInteger arcIndex(UnsignedInteger tree, UnsignedInteger edge, UnsignedInteger d);
+std::vector<UnsignedInteger> getOrderFromMatrix(const Matrix & matrix);
+
 } // anonymous namespace
 
 
@@ -98,6 +114,63 @@ VineCopula::VineCopula(const UnsignedInteger dimension)
     matrix_ = Matrix(1, 1);
     matrix_(0, 0) = 1.0;
   }
+}
+
+VineCopula::VineCopula(const Description & names)
+  : DistributionImplementation()
+{
+  isCopula_ = true;
+  setName("VineCopula");
+  if (names.getSize() == 0)
+    throw InvalidArgumentException(HERE) << "VineCopula expected at least one component name";
+  for (UnsignedInteger i = 0; i < names.getSize(); ++i)
+    for (UnsignedInteger j = i + 1; j < names.getSize(); ++j)
+      if (names[i] == names[j])
+        throw InvalidArgumentException(HERE) << "VineCopula expected distinct component names, got duplicate \"" << names[i] << "\"";
+  setDimension(names.getSize());
+  setDescription(names);
+  computeRange();
+}
+
+VineCopula::VineCopula(const Description & names, const VineEdgeCollection & edges)
+  : VineCopula(names)
+{
+  for (UnsignedInteger i = 0; i < edges.getSize(); ++i)
+    addEdge(edges[i].first, edges[i].second, edges[i].conditioning, edges[i].copula);
+}
+
+UnsignedInteger VineCopula::addComponent(const String & name)
+{
+  if (!arcBuffer_.empty() || copulaCollection_.getSize() > 0)
+    throw InvalidArgumentException(HERE) << "VineCopula::addComponent cannot be called after edges have been added";
+  Description description = getDescription();
+  if (getDimension() == 0) description = Description();
+  for (UnsignedInteger i = 0; i < description.getSize(); ++i)
+    if (description[i] == name)
+      throw InvalidArgumentException(HERE) << "VineCopula::addComponent duplicate component name \"" << name << "\"";
+  const UnsignedInteger id = description.getSize();
+  description.add(name);
+  matrix_ = Matrix();
+  exchangeable_.clear();
+  setDimension(id + 1);
+  setDescription(description);
+  computeRange();
+  return id;
+}
+
+UnsignedInteger VineCopula::getComponentId(const String & name) const
+{
+  const Description description = getDescription();
+  for (UnsignedInteger i = 0; i < description.getSize(); ++i)
+    if (description[i] == name) return i;
+  throw InvalidArgumentException(HERE) << "VineCopula: unknown component \"" << name << "\"";
+}
+
+String VineCopula::getComponentName(const UnsignedInteger id) const
+{
+  if (id >= getDimension())
+    throw OutOfBoundException(HERE) << "VineCopula::getComponentName expected component id < " << getDimension() << ", got " << id;
+  return getDescription()[id];
 }
 
 VineCopula::VineCopula(const Matrix & matrix,
@@ -165,6 +238,60 @@ void VineCopula::addEdge(const Indices & indices, const Distribution & distribut
   }
 }
 
+void VineCopula::addEdge(const String & first, const String & second,
+                         const Description & conditioning, const Distribution & distribution)
+{
+  const UnsignedInteger a = getComponentId(first);
+  const UnsignedInteger b = getComponentId(second);
+  if (a == b)
+    throw InvalidArgumentException(HERE) << "VineCopula::addEdge expected two distinct components, got \"" << first << "\" twice";
+  std::vector<UnsignedInteger> conditioningIds;
+  for (UnsignedInteger i = 0; i < conditioning.getSize(); ++i)
+  {
+    const UnsignedInteger id = getComponentId(conditioning[i]);
+    if (id == a || id == b)
+      throw InvalidArgumentException(HERE) << "VineCopula::addEdge conditioning component \"" << conditioning[i] << "\" must differ from the conditioned pair";
+    if (std::find(conditioningIds.begin(), conditioningIds.end(), id) != conditioningIds.end())
+      throw InvalidArgumentException(HERE) << "VineCopula::addEdge duplicate conditioning component \"" << conditioning[i] << "\"";
+    conditioningIds.push_back(id);
+  }
+  const UnsignedInteger d = getDimension();
+  const UnsignedInteger expectedArcs = d * (d - 1) / 2;
+  if (arcBuffer_.size() < expectedArcs)
+  {
+    UnsignedInteger level = 0;
+    UnsignedInteger before = 0;
+    while (level + 1 < d && arcBuffer_.size() >= before + (d - 1 - level))
+    {
+      before += d - 1 - level;
+      ++level;
+    }
+    if (conditioningIds.size() != level)
+      throw InvalidArgumentException(HERE) << "VineCopula::addEdge expected a conditioning set of size " << level << " at this stage, got " << conditioningIds.size();
+    if (level > 0)
+    {
+      const std::vector<UnsignedInteger> order = orderFromFirstTree(arcBuffer_, d);
+      const UnsignedInteger posA = vinePosition(order, a);
+      const UnsignedInteger posB = vinePosition(order, b);
+      const UnsignedInteger lo = std::min(posA, posB);
+      const UnsignedInteger hi = std::max(posA, posB);
+      if (hi != lo + level + 1)
+        throw InvalidArgumentException(HERE) << "VineCopula::addEdge conditioned pair (\"" << first << "\", \"" << second
+            << "\") does not belong to tree " << level + 1 << " of the D-vine";
+      std::vector<UnsignedInteger> expectedIds(order.begin() + static_cast<ptrdiff_t>(lo + 1),
+                                               order.begin() + static_cast<ptrdiff_t>(hi));
+      std::sort(conditioningIds.begin(), conditioningIds.end());
+      std::sort(expectedIds.begin(), expectedIds.end());
+      if (conditioningIds != expectedIds)
+        throw InvalidArgumentException(HERE) << "VineCopula::addEdge conditioning set does not match the D-vine structure for pair (\"" << first << "\", \"" << second << "\")";
+    }
+  }
+  Indices indices(2);
+  indices[0] = a;
+  indices[1] = b;
+  addEdge(indices, distribution);
+}
+
 Matrix VineCopula::getMatrix() const
 {
   return matrix_;
@@ -173,6 +300,61 @@ Matrix VineCopula::getMatrix() const
 DistributionCollection VineCopula::getCopulaCollection() const
 {
   return copulaCollection_;
+}
+
+VineEdgeCollection VineCopula::getEdges() const
+{
+  VineEdgeCollection edges;
+  const UnsignedInteger d = getDimension();
+  if (matrix_.getNbRows() > 0)
+  {
+    const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+    for (UnsignedInteger tree = 0; tree + 1 < d; ++tree)
+    {
+      for (UnsignedInteger e = 0; e + 1 + tree < d; ++e)
+      {
+        VineEdge edge;
+        edge.first = getComponentName(order[e]);
+        edge.second = getComponentName(order[e + tree + 1]);
+        for (UnsignedInteger k = e + 1; k < e + tree + 1; ++k)
+          edge.conditioning.add(getComponentName(order[k]));
+        edge.copula = copulaCollection_[arcIndex(tree, e, d)];
+        edges.add(edge);
+      }
+    }
+    return edges;
+  }
+  if (arcBuffer_.size() != copulaCollection_.getSize())
+    throw InvalidArgumentException(HERE) << "VineCopula::getEdges: inconsistent pair-copula collection";
+  std::vector<UnsignedInteger> order;
+  Bool hasOrder = false;
+  UnsignedInteger supplied = 0;
+  for (UnsignedInteger tree = 0; tree + 1 < d && supplied < arcBuffer_.size(); ++tree)
+  {
+    if (tree > 0 && !hasOrder)
+    {
+      order = orderFromFirstTree(arcBuffer_, d);
+      hasOrder = true;
+    }
+    for (UnsignedInteger e = 0; e + 1 + tree < d && supplied < arcBuffer_.size(); ++e, ++supplied)
+    {
+      VineEdge edge;
+      edge.first = getComponentName(arcBuffer_[supplied][0]);
+      edge.second = getComponentName(arcBuffer_[supplied][1]);
+      if (tree > 0)
+      {
+        const UnsignedInteger pos0 = vinePosition(order, arcBuffer_[supplied][0]);
+        const UnsignedInteger pos1 = vinePosition(order, arcBuffer_[supplied][1]);
+        const UnsignedInteger lo = std::min(pos0, pos1);
+        const UnsignedInteger hi = std::max(pos0, pos1);
+        for (UnsignedInteger k = lo + 1; k < hi; ++k)
+          edge.conditioning.add(getComponentName(order[k]));
+      }
+      edge.copula = copulaCollection_[supplied];
+      edges.add(edge);
+    }
+  }
+  return edges;
 }
 
 namespace
@@ -458,6 +640,57 @@ Scalar hfunc1_inv(const Distribution & copula, const Scalar q, const Scalar v, c
   return 0.5 * (lo + hi);
 }
 
+// D-vine order from the tree-0 edges (first d-1 arcs), oriented to
+// match the first supplied edge.
+std::vector<UnsignedInteger> orderFromFirstTree(const std::vector<Indices> & arcBuffer, const UnsignedInteger d)
+{
+  if (d < 2 || arcBuffer.size() < d - 1)
+    throw InvalidArgumentException(HERE) << "VineCopula: incomplete first tree";
+  std::map<UnsignedInteger, std::set<UnsignedInteger>> adj;
+  for (UnsignedInteger i = 0; i < d - 1; ++i)
+  {
+    const UnsignedInteger a = arcBuffer[i][0];
+    const UnsignedInteger b = arcBuffer[i][1];
+    adj[a].insert(b);
+    adj[b].insert(a);
+  }
+  UnsignedInteger start = arcBuffer[0][0];
+  for (const auto & pair : adj)
+  {
+    if (pair.second.size() == 1)
+    {
+      start = pair.first;
+      break;
+    }
+  }
+  std::vector<UnsignedInteger> order(d);
+  order[0] = start;
+  for (UnsignedInteger i = 1; i < d; ++i)
+  {
+    for (UnsignedInteger neighbor : adj[order[i - 1]])
+    {
+      if ((i == 1) || (neighbor != order[i - 2]))
+      {
+        order[i] = neighbor;
+        break;
+      }
+    }
+  }
+  {
+    auto it = std::find(order.begin(), order.end(), arcBuffer[0][0]);
+    if (it != order.end() && it != order.begin() && *(it - 1) == arcBuffer[0][1])
+      std::reverse(order.begin(), order.end());
+  }
+  std::vector<Bool> seen(d, false);
+  for (UnsignedInteger variable : order)
+  {
+    if (variable >= d || seen[variable])
+      throw InvalidArgumentException(HERE) << "VineCopula: first-tree edges do not form a path";
+    seen[variable] = true;
+  }
+  return order;
+}
+
 } // anonymous namespace
 
 void VineCopula::buildMatrix()
@@ -473,55 +706,7 @@ void VineCopula::buildMatrix()
         << " edges, got " << arcBuffer_.size();
   }
   // Extract D-vine order from tree 0 edges (first d-1 edges)
-  std::map<UnsignedInteger, std::set<UnsignedInteger>> adj;
-  for (UnsignedInteger i = 0; i < d - 1; ++i)
-  {
-    const UnsignedInteger a = arcBuffer_[i][0];
-    const UnsignedInteger b = arcBuffer_[i][1];
-    adj[a].insert(b);
-    adj[b].insert(a);
-  }
-
-  UnsignedInteger start = arcBuffer_[0][0];
-  for (const auto & pair : adj)
-  {
-    if (pair.second.size() == 1)
-    {
-      start = pair.first;
-      break;
-    }
-  }
-
-  std::vector<UnsignedInteger> order0(d);
-  order0[0] = start;
-  for (UnsignedInteger i = 1; i < d; ++i)
-  {
-    for (UnsignedInteger neighbor : adj[order0[i - 1]])
-    {
-      if ((i == 1) || (neighbor != order0[i - 2]))
-      {
-        order0[i] = neighbor;
-        break;
-      }
-    }
-  }
-
-  // Choose the traversal direction matching the first supplied arc
-  if (d >= 2)
-  {
-    auto it = std::find(order0.begin(), order0.end(), arcBuffer_[0][0]);
-    if (it != order0.end() && it != order0.begin() && *(it - 1) == arcBuffer_[0][1])
-      std::reverse(order0.begin(), order0.end());
-  }
-  {
-    std::vector<Bool> seen(d, false);
-    for (UnsignedInteger variable : order0)
-    {
-      if (variable >= d || seen[variable])
-        throw InvalidArgumentException(HERE) << "VineCopula::buildMatrix: first-tree edges do not form a path";
-      seen[variable] = true;
-    }
-  }
+  const std::vector<UnsignedInteger> order0 = orderFromFirstTree(arcBuffer_, d);
 
   // Reorder the pair-copulas from the supplied arc order to the
   // tree-by-tree positional order of the normalized path.  An arc

@@ -146,6 +146,47 @@ loaded_partial.addEdge([0, 2], ot.ClaytonCopula(1.5))
 ott.assert_almost_equal(loaded_partial.computePDF(u), pdf)
 os.remove("vine_copula_partial.xml")
 
+print()
+print("=== Component pool (named variables) ===")
+named = otvine.VineCopula(["A", "B", "C"])
+assert named.getComponentId("B") == 1
+assert named.getComponentName(2) == "C"
+named.addEdge("A", "B", [], ot.FrankCopula(3.0))
+named.addEdge("B", "C", [], ot.GumbelCopula(2.0))
+named.addEdge("A", "C", ["B"], ot.ClaytonCopula(1.5))
+ott.assert_almost_equal(named.computePDF(u), pdf)
+edges = named.getEdges()
+assert [(e.first, e.second, list(e.conditioning)) for e in edges] == [
+    ("A", "B", []), ("B", "C", []), ("A", "C", ["B"])]
+graph = otvine.VineCopula(["A", "B", "C"], edges)
+ott.assert_almost_equal(graph.computePDF(u), pdf)
+assert list(graph.getDescription()) == ["A", "B", "C"]
+
+# incremental pool creation
+dyn = otvine.VineCopula(["X"])
+assert dyn.addComponent("Y") == 1
+assert dyn.addComponent("Z") == 2
+assert dyn.getComponentName(0) == "X"
+dyn.addEdge("X", "Y", [], ot.GumbelCopula(2.0))
+assert [(e.first, e.second) for e in dyn.getEdges()] == [("X", "Y")]
+
+# pool errors
+with ott.assert_raises(TypeError):
+    named.addComponent("D")  # after edges
+with ott.assert_raises(TypeError):
+    otvine.VineCopula(["A", "A"])
+with ott.assert_raises(TypeError):
+    named.getComponentId("Z")
+with ott.assert_raises(IndexError):
+    named.getComponentName(3)
+fresh = otvine.VineCopula(["A", "B", "C"])
+fresh.addEdge("A", "B", [], ot.FrankCopula(3.0))
+fresh.addEdge("B", "C", [], ot.GumbelCopula(2.0))
+with ott.assert_raises(TypeError):
+    fresh.addEdge("A", "C", [], ot.ClaytonCopula(1.5))  # missing conditioning
+with ott.assert_raises(TypeError):
+    fresh.addEdge("A", "C", ["A"], ot.ClaytonCopula(1.5))  # overlap
+
 ot.Log.Show(ot.Log.TRACE)
 validation = ott.DistributionValidation(copula)
 # Covariance/Spearman/Kendall require multi-dimensional quadrature over the

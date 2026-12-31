@@ -64,6 +64,11 @@ Distribution VineCopulaFactory::build(const Sample & sample) const
 {
   const UnsignedInteger dimension = sample.getDimension();
   const UnsignedInteger size = sample.getSize();
+  const Description varNames = sample.getDescription();
+  Bool hasVarNames = varNames.getSize() == dimension;
+  for (UnsignedInteger i = 0; hasVarNames && i < dimension; ++i)
+    for (UnsignedInteger j = i + 1; j < dimension; ++j)
+      if (varNames[i] == varNames[j]) hasVarNames = false;
   Eigen::MatrixXd data(size, dimension);
   for (UnsignedInteger i = 0; i < size; ++ i)
     for (UnsignedInteger j = 0; j < dimension; ++ j)
@@ -133,6 +138,7 @@ Distribution VineCopulaFactory::build(const Sample & sample) const
       }
       if (copula.getDimension() == 2)
       {
+        if (hasVarNames) copula.setDescription(varNames);
         int rotation = bicop.get_rotation();
         if (rotation == 0)
           return copula;
@@ -141,7 +147,9 @@ Distribution VineCopulaFactory::build(const Sample & sample) const
       }
     }
   }
-  return VinecopCopula(p_vinecop);
+  Distribution result = VinecopCopula(p_vinecop);
+  if (hasVarNames) result.setDescription(varNames);
+  return result;
 }
 
 
