@@ -11,6 +11,11 @@ Examples
 
 Notes
 -----
+Fitting follows Dissmann's sequential algorithm (as in skfolio's
+VineCopula): maximum spanning tree by Kendall's tau at each tree
+level, pair-copulas selected by AIC among maximum-likelihood fits of
+Gaussian, Student, Clayton, Gumbel, Joe93 and Frank candidates.
+
 https://www.math.cit.tum.de/math/forschung/gruppen/statistics/vine-copula-models/
 "
 
@@ -22,7 +27,8 @@ https://www.math.cit.tum.de/math/forschung/gruppen/statistics/vine-copula-models
 Parameters
 ----------
 native : bool
-    Whether to use only known parametric copulas."
+    Whether to return native OpenTURNS copulas for bivariate
+    samples (instead of VinecopCopula)."
 
 // ---------------------------------------------------------------------
 

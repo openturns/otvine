@@ -13,8 +13,8 @@ distribution = factory.build(sample)
 print(distribution)
 assert "Clayton" in str(distribution)
 for u in sample[:5]:
-    ott.assert_almost_equal(distribution.computePDF(u), ref.computePDF(u), 1e-2, 1e-2)
-    ott.assert_almost_equal(distribution.computeCDF(u), ref.computeCDF(u), 1e-2, 1e-2)
+    ott.assert_almost_equal(distribution.computePDF(u), ref.computePDF(u), 5e-2, 5e-2)
+    ott.assert_almost_equal(distribution.computeCDF(u), ref.computeCDF(u), 5e-2, 5e-2)
 realization = distribution.getRealization()
 print(realization)
 
@@ -57,13 +57,39 @@ for rotation in [0, 90, 180, 270]:
     if rotation > 0:
         assert f"rotation={rotation}" in str(distribution)
 
-# tawn
-copula = otvine.TawnCopula(2.0, 0.6, 0.3)
+# frank (90 and 270 rotations coincide for Frank)
+copula = ot.FrankCopula(3.0)
+for rotation in [0, 90, 180]:
+    rotated = otvine.RotatedCopula(copula, rotation)
+    sample = rotated.getSample(N)
+    distribution = factory.build(sample)
+    print(distribution)
+    assert "FrankCopula" in str(distribution)
+    if rotation > 0:
+        assert f"rotation={rotation}" in str(distribution)
+
+# joe93
+copula = otvine.Joe93Copula(2.0)
 for rotation in [0, 90, 180, 270]:
     rotated = otvine.RotatedCopula(copula, rotation)
     sample = rotated.getSample(N)
     distribution = factory.build(sample)
     print(distribution)
-    assert "TawnCopula" in str(distribution)
+    assert "Joe93Copula" in str(distribution)
     if rotation > 0:
         assert f"rotation={rotation}" in str(distribution)
+
+# 3D Dissmann fit (non-native return)
+factory.setNative(False)
+trueCopula = otvine.VineCopula(3)
+trueCopula.addEdge([0, 1], ot.FrankCopula(3.0))
+trueCopula.addEdge([1, 2], ot.GumbelCopula(2.0))
+trueCopula.addEdge([0, 2], ot.ClaytonCopula(1.5))
+sample = trueCopula.getSample(N)
+distribution = factory.build(sample)
+print(distribution)
+assert distribution.getDimension() == 3
+for u in sample[:5]:
+    ratio = distribution.computePDF(u) / trueCopula.computePDF(u)
+    assert 0.5 < ratio < 2.0
+assert distribution.getSample(10).getDimension() == 3

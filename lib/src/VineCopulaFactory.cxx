@@ -22,7 +22,7 @@
 #include "otvine/otvineconf.hxx"
 
 #ifdef OTVINE_HAVE_VINECOPULIB
-#include "otvine/TawnCopula.hxx"
+#include "otvine/Joe93Copula.hxx"
 #include "otvine/RotatedCopula.hxx"
 #include "otvine/VinecopCopula.hxx"
 
@@ -30,11 +30,17 @@
 #include <openturns/ClaytonCopula.hxx>
 #include <openturns/GumbelCopula.hxx>
 #include <openturns/FrankCopula.hxx>
-#include <openturns/JoeCopula.hxx>
+#include <openturns/IndependentCopula.hxx>
 #include <openturns/NormalCopula.hxx>
+#include <openturns/SpecFunc.hxx>
 #include <openturns/StudentCopula.hxx>
 
 #include <vinecopulib.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <numeric>
 
 using namespace OT;
 
@@ -44,6 +50,361 @@ namespace OTVINE
 CLASSNAMEINIT(VineCopulaFactory)
 
 static Factory<VineCopulaFactory> Factory_VineCopulaFactory;
+
+
+namespace
+{
+
+const Scalar PSEUDO_EPSILON = 1e-9;
+
+Scalar clipPseudo(const Scalar x)
+{
+  return std::min(1.0 - PSEUDO_EPSILON, std::max(PSEUDO_EPSILON, x));
+}
+
+// Kendall's tau (tau-a) by inversion counting, O(n log n).
+Scalar kendallTau(const std::vector<double> & x, const std::vector<double> & y)
+{
+  const UnsignedInteger n = x.size();
+  if (n < 2) return 0.0;
+  std::vector<UnsignedInteger> idx(n);
+  std::iota(idx.begin(), idx.end(), 0);
+  std::sort(idx.begin(), idx.end(), [&](const UnsignedInteger i, const UnsignedInteger j) {
+    if (x[i] != x[j]) return x[i] < x[j];
+    return y[i] < y[j];
+  });
+  std::vector<double> sortedY = y;
+  std::sort(sortedY.begin(), sortedY.end());
+  sortedY.erase(std::unique(sortedY.begin(), sortedY.end()), sortedY.end());
+  const UnsignedInteger m = sortedY.size();
+  std::vector<UnsignedInteger> bit(m + 1, 0);
+  auto bitAdd = [&](UnsignedInteger i, const UnsignedInteger v) {
+    for (++i; i <= m; i += i & (-static_cast<SignedInteger>(i))) bit[i] += v;
+  };
+  auto bitSum = [&](UnsignedInteger i) {
+    UnsignedInteger s = 0;
+    for (++i; i > 0; i -= i & (-static_cast<SignedInteger>(i))) s += bit[i];
+    return s;
+  };
+  unsigned long long discordant = 0;
+  for (UnsignedInteger pos = 0; pos < n; ++pos)
+  {
+    const UnsignedInteger rank = static_cast<UnsignedInteger>(
+        std::lower_bound(sortedY.begin(), sortedY.end(), y[idx[pos]]) - sortedY.begin());
+    const UnsignedInteger notGreater = bitSum(rank);
+    discordant += pos - notGreater;
+    bitAdd(rank, 1);
+  }
+  const long double total = static_cast<long double>(n) * static_cast<long double>(n - 1) / 2.0L;
+  const long double tau = (total - 2.0L * static_cast<long double>(discordant)) / total;
+  return static_cast<Scalar>(std::max(-1.0L, std::min(1.0L, tau)));
+}
+
+Scalar kendallPValue(const Scalar tau, const UnsignedInteger n)
+{
+  if (n < 2) return 1.0;
+  const Scalar z = std::abs(tau) * std::sqrt(9.0 * static_cast<Scalar>(n) * static_cast<Scalar>(n - 1)
+                                            / (2.0 * (2.0 * static_cast<Scalar>(n) + 5.0)));
+  return SpecFunc::ErfC(z / std::sqrt(2.0));
+}
+
+double logLikelihood(const Distribution & copula, const std::vector<double> & u, const std::vector<double> & v)
+{
+  double logLik = 0.0;
+  try
+  {
+    for (UnsignedInteger i = 0; i < u.size(); ++i)
+    {
+      const Scalar lp = copula.computeLogPDF(Point({u[i], v[i]}));
+      if (!std::isfinite(lp)) return -1e300;
+      logLik += lp;
+    }
+  }
+  catch (...)
+  {
+    return -1e300;
+  }
+  return logLik;
+}
+
+Distribution applyRotation(const Distribution & base, const int rotation)
+{
+  if (rotation == 0) return base;
+  return RotatedCopula(base, rotation);
+}
+
+struct PairFit
+{
+  Distribution base;
+  Distribution copula;
+  int rotation = 0;
+  UnsignedInteger nParams = 0;
+  double logLik = -1e300;
+  double aic() const { return 2.0 * static_cast<double>(nParams) - 2.0 * logLik; }
+};
+
+PairFit makeFit(const Distribution & base, const int rotation, const UnsignedInteger nParams,
+                const std::vector<double> & u, const std::vector<double> & v)
+{
+  PairFit fit;
+  fit.base = base;
+  fit.rotation = rotation;
+  fit.nParams = nParams;
+  fit.copula = applyRotation(base, rotation);
+  fit.logLik = logLikelihood(fit.copula, u, v);
+  return fit;
+}
+
+template <typename F>
+double goldenMinimize(F && f, double a, double b, const double tol = 1e-4)
+{
+  const double gr = (std::sqrt(5.0) - 1.0) / 2.0;
+  double c = b - gr * (b - a);
+  double d = a + gr * (b - a);
+  double fc = f(c);
+  double fd = f(d);
+  while (b - a > tol)
+  {
+    if (fc < fd)
+    {
+      b = d;
+      d = c;
+      fd = fc;
+      c = b - gr * (b - a);
+      fc = f(c);
+    }
+    else
+    {
+      a = c;
+      c = d;
+      fc = fd;
+      d = a + gr * (b - a);
+      fd = f(d);
+    }
+  }
+  return 0.5 * (a + b);
+}
+
+// One-parameter family fitted by bounded MLE of theta for each
+// allowed rotation (skfolio's itau=False path); best log-likelihood wins.
+PairFit fitFamilyMLE(const std::function<Distribution(double)> & makeBase, const double lo, const double hi,
+                     const std::vector<double> & u, const std::vector<double> & v, const Bool allowRotations)
+{
+  PairFit best;
+  const int rotations[] = {0, 90, 180, 270};
+  for (int rotation : rotations)
+  {
+    if (rotation != 0 && !allowRotations) continue;
+    auto negLogLik = [&](const double theta) {
+      try
+      {
+        return -logLikelihood(applyRotation(makeBase(theta), rotation), u, v);
+      }
+      catch (...)
+      {
+        return 1e300;
+      }
+    };
+    const double theta = goldenMinimize(negLogLik, lo, hi, 1e-6);
+    PairFit fit = makeFit(makeBase(theta), rotation, 1, u, v);
+    if (fit.logLik > best.logLik) best = fit;
+  }
+  return best;
+}
+
+// Bivariate pair-copula selection following skfolio's
+// select_bivariate_copula: independence test, then MLE fits of the
+// candidates with rotation selection, lowest AIC wins.
+PairFit selectBivariate(const std::vector<double> & uIn, const std::vector<double> & vIn,
+                        const Bool allowRotations)
+{
+  const UnsignedInteger n = uIn.size();
+  const Scalar tau = kendallTau(uIn, vIn);
+  if (n < 2 || kendallPValue(tau, n) >= 0.05)
+  {
+    PairFit fit;
+    fit.base = IndependentCopula(2);
+    fit.copula = fit.base;
+    fit.rotation = 0;
+    fit.nParams = 0;
+    fit.logLik = 0.0;
+    return fit;
+  }
+  std::vector<double> u = uIn;
+  std::vector<double> v = vIn;
+  for (UnsignedInteger i = 0; i < n; ++i)
+  {
+    u[i] = clipPseudo(u[i]);
+    v[i] = clipPseudo(v[i]);
+  }
+  std::vector<PairFit> candidates;
+
+  // Gaussian (bounded MLE for rho)
+  {
+    auto negLogLikRho = [&](const double rho) {
+      CorrelationMatrix R(2);
+      R(1, 0) = rho;
+      try
+      {
+        return -logLikelihood(NormalCopula(R), u, v);
+      }
+      catch (...)
+      {
+        return 1e300;
+      }
+    };
+    CorrelationMatrix R(2);
+    R(1, 0) = goldenMinimize(negLogLikRho, -0.999, 0.999, 1e-6);
+    candidates.push_back(makeFit(NormalCopula(R), 0, 1, u, v));
+  }
+  // Student t (itau rho, bounded MLE for nu)
+  {
+    CorrelationMatrix R(2);
+    R(1, 0) = std::max(-0.999, std::min(0.999, std::sin(std::acos(-1.0) * tau / 2.0)));
+    auto negLogLikNu = [&](const double nu) {
+      try
+      {
+        return -logLikelihood(StudentCopula(std::max(2.0001, nu), R), u, v);
+      }
+      catch (...)
+      {
+        return 1e300;
+      }
+    };
+    const double nu = goldenMinimize(negLogLikNu, 2.0, 50.0);
+    candidates.push_back(makeFit(StudentCopula(nu, R), 0, 2, u, v));
+  }
+  // Clayton (MLE theta per rotation)
+  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(ClaytonCopula(theta)); },
+                                    1e-4, 50.0, u, v, allowRotations));
+  // Gumbel (MLE theta per rotation)
+  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(GumbelCopula(theta)); },
+                                    1.0001, 80.0, u, v, allowRotations));
+  // Joe93 (MLE theta per rotation)
+  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(Joe93Copula(std::max(1.0001, theta))); },
+                                    1.0, 20.0, u, v, allowRotations));
+  // Frank (MLE theta per rotation)
+  candidates.push_back(fitFamilyMLE([](const double theta) { return Distribution(FrankCopula(theta)); },
+                                    1e-3, 50.0, u, v, allowRotations));
+
+  PairFit best = candidates[0];
+  for (UnsignedInteger i = 1; i < candidates.size(); ++i)
+    if (candidates[i].aic() < best.aic()) best = candidates[i];
+  return best;
+}
+
+// dC/du and dC/dv by central difference (for rotated copulas, whose
+// analytical conditional methods are not used here).
+Scalar cdfDeriv1(const Distribution & copula, const Scalar u, const Scalar v)
+{
+  const Scalar h = 1e-6;
+  const Scalar u0 = std::max(0.0, u - h);
+  const Scalar u1 = std::min(1.0, u + h);
+  return SpecFunc::Clip01((copula.computeCDF(Point({u1, v})) - copula.computeCDF(Point({u0, v}))) / (u1 - u0));
+}
+
+Scalar cdfDeriv2(const Distribution & copula, const Scalar u, const Scalar v)
+{
+  const Scalar h = 1e-6;
+  const Scalar v0 = std::max(0.0, v - h);
+  const Scalar v1 = std::min(1.0, v + h);
+  return SpecFunc::Clip01((copula.computeCDF(Point({u, v1})) - copula.computeCDF(Point({u, v0}))) / (v1 - v0));
+}
+
+struct DSU
+{
+  std::vector<UnsignedInteger> parent;
+  explicit DSU(const UnsignedInteger n) : parent(n) { std::iota(parent.begin(), parent.end(), 0); }
+  UnsignedInteger find(UnsignedInteger x) { return parent[x] == x ? x : parent[x] = find(parent[x]); }
+  Bool unite(UnsignedInteger a, UnsignedInteger b)
+  {
+    a = find(a);
+    b = find(b);
+    if (a == b) return false;
+    parent[a] = b;
+    return true;
+  }
+};
+
+struct EdgeFit
+{
+  std::vector<UnsignedInteger> conditioned;
+  std::vector<UnsignedInteger> conditioning;
+  Distribution base;
+  Distribution copula;
+  int rotation = 0;
+  std::vector<double> u;
+  std::vector<double> v;
+  std::vector<double> condUgivenV;
+  std::vector<double> condVgivenU;
+  UnsignedInteger end1 = 0;
+  UnsignedInteger end2 = 0;
+};
+
+std::vector<UnsignedInteger> allVars(const EdgeFit & edge)
+{
+  std::vector<UnsignedInteger> vars = edge.conditioned;
+  vars.insert(vars.end(), edge.conditioning.begin(), edge.conditioning.end());
+  std::sort(vars.begin(), vars.end());
+  vars.erase(std::unique(vars.begin(), vars.end()), vars.end());
+  return vars;
+}
+
+void computeChildPseudos(EdgeFit & edge)
+{
+  const UnsignedInteger n = edge.u.size();
+  edge.condUgivenV.resize(n);
+  edge.condVgivenU.resize(n);
+  for (UnsignedInteger i = 0; i < n; ++i)
+  {
+    const Scalar u = edge.u[i];
+    const Scalar v = edge.v[i];
+    if (edge.rotation == 0)
+    {
+      // Candidate bases are exchangeable: analytical conditionals both ways
+      edge.condVgivenU[i] = clipPseudo(edge.base.computeConditionalCDF(v, Point({u})));
+      edge.condUgivenV[i] = clipPseudo(edge.base.computeConditionalCDF(u, Point({v})));
+    }
+    else
+    {
+      edge.condVgivenU[i] = clipPseudo(cdfDeriv1(edge.copula, u, v));
+      edge.condUgivenV[i] = clipPseudo(cdfDeriv2(edge.copula, u, v));
+    }
+  }
+}
+
+vinecopulib::Bicop toBicop(const Distribution & base, const int rotation)
+{
+  const String name = base.getImplementation()->getClassName();
+  const Point params = base.getParameter();
+  auto oneParam = [&](const Scalar x) {
+    Eigen::MatrixXd p(1, 1);
+    p(0, 0) = x;
+    return p;
+  };
+  if (name == "IndependentCopula")
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::indep, 0);
+  if (name == "NormalCopula")
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::gaussian, 0, oneParam(params[0]));
+  if (name == "StudentCopula")
+  {
+    Eigen::MatrixXd p(2, 1);
+    p(0, 0) = params[1];
+    p(1, 0) = params[0];
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::student, 0, p);
+  }
+  if (name == "ClaytonCopula")
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::clayton, rotation, oneParam(params[0]));
+  if (name == "GumbelCopula")
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::gumbel, rotation, oneParam(params[0]));
+  if (name == "Joe93Copula")
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::joe, rotation, oneParam(params[0]));
+  if (name == "FrankCopula")
+    return vinecopulib::Bicop(vinecopulib::BicopFamily::frank, rotation, oneParam(params[0]));
+  throw InvalidArgumentException(HERE) << "VineCopulaFactory: unsupported pair-copula family " << name;
+}
+
+} // anonymous namespace
 
 
 /* Default constructor */
@@ -59,97 +420,179 @@ VineCopulaFactory * VineCopulaFactory::clone() const
   return new VineCopulaFactory(*this);
 }
 
-/* example of a func that return a point squared. */
+/* Dissmann sequential fitting following skfolio's VineCopula:
+ * tree-by-tree maximum spanning tree on |Kendall's tau| of the
+ * pseudo-observations, pair-copula selection by AIC among itau fits. */
 Distribution VineCopulaFactory::build(const Sample & sample) const
 {
   const UnsignedInteger dimension = sample.getDimension();
   const UnsignedInteger size = sample.getSize();
+  if (dimension == 0)
+    throw InvalidArgumentException(HERE) << "VineCopulaFactory::build expected a sample of dimension >= 1";
   const Description varNames = sample.getDescription();
   Bool hasVarNames = varNames.getSize() == dimension;
   for (UnsignedInteger i = 0; hasVarNames && i < dimension; ++i)
     for (UnsignedInteger j = i + 1; j < dimension; ++j)
       if (varNames[i] == varNames[j]) hasVarNames = false;
-  Eigen::MatrixXd data(size, dimension);
-  for (UnsignedInteger i = 0; i < size; ++ i)
-    for (UnsignedInteger j = 0; j < dimension; ++ j)
-      data(i, j) = sample(i, j);
-  Pointer <vinecopulib::Vinecop> p_vinecop = new vinecopulib::Vinecop(dimension);
-  std::vector<vinecopulib::BicopFamily> family_set;
-  if (native_)
+  auto finish = [&](Distribution result) {
+    if (hasVarNames) result.setDescription(varNames);
+    return result;
+  };
+
+  if (dimension == 1 || size < 2)
+    return finish(IndependentCopula(dimension));
+
+  // Pseudo-observations: use the sample as-is when it already lies in
+  // [0, 1]^d (copula sample); otherwise rank-transform each column.
+  Bool inUnitCube = true;
+  for (UnsignedInteger i = 0; i < size && inUnitCube; ++i)
+    for (UnsignedInteger j = 0; j < dimension; ++j)
+      if (!(sample(i, j) >= 0.0 && sample(i, j) <= 1.0)) inUnitCube = false;
+  std::vector<std::vector<double>> rootPseudos(dimension, std::vector<double>(size));
+  if (inUnitCube)
   {
-    family_set = {
-      vinecopulib::BicopFamily::gaussian,
-      vinecopulib::BicopFamily::clayton,
-      vinecopulib::BicopFamily::gumbel,
-      vinecopulib::BicopFamily::frank,
-      vinecopulib::BicopFamily::student,
-      vinecopulib::BicopFamily::tawn,
-    };
+    for (UnsignedInteger j = 0; j < dimension; ++j)
+      for (UnsignedInteger i = 0; i < size; ++i)
+        rootPseudos[j][i] = clipPseudo(sample(i, j));
   }
-  vinecopulib::FitControlsVinecop controls(family_set);
-  controls.set_allow_rotations(allowRotations_);
-  p_vinecop->select(data, controls);
-
-  if (native_)
+  else
   {
-    std::vector<std::vector<vinecopulib::Bicop> > pairs = p_vinecop->get_all_pair_copulas();
-    if (p_vinecop->get_dim() == 2 && pairs.size() == 1 && pairs[0].size() == 1)
+    std::vector<UnsignedInteger> idx(size);
+    std::iota(idx.begin(), idx.end(), 0);
+    for (UnsignedInteger j = 0; j < dimension; ++j)
     {
-      vinecopulib::Bicop bicop = pairs[0][0];
-      // Vinecop edges are stored with first argument aligned to conditioned
-      // variable `a`; in 2D select() orients the edge as (2, 1) while
-      // RotatedCopula assumes order (1, 2). Flip back so 90/270 rotations
-      // and asymmetric parameters (e.g. Tawn psi1/psi2) match.
-      const std::vector<std::vector<vinecopulib::RVineTrees::Edge> > trees = p_vinecop->get_trees().get_trees();
-      if (!trees.empty() && !trees[0].empty() && (trees[0][0].a != 1 || trees[0][0].b != 2))
-        bicop.flip();
-      Distribution copula;
-      const Scalar theta = bicop.get_parameters()(0, 0);
-      LOGDEBUG(OSS() << "family="<< bicop.get_family_name() << " theta=" << theta << " rotation=" << bicop.get_rotation());
-
-      if (bicop.get_family_name() == "Clayton")
-        copula = ClaytonCopula(theta);
-      else if (bicop.get_family_name() == "Gaussian")
-      {
-        CorrelationMatrix R(2);
-        R(1, 0) = theta;
-        copula = NormalCopula(R);
-      }
-      else if (bicop.get_family_name() == "Student")
-      {
-        CorrelationMatrix R(2);
-        R(1, 0) = theta;
-        const Scalar nu = bicop.get_parameters()(1, 0);
-        copula = StudentCopula(nu, R);
-        copula.setName("StudentCopula"); // Fixed in OT>=1.27
-      }
-      else if (bicop.get_family_name() == "Frank")
-        copula = FrankCopula(theta);
-      else if (bicop.get_family_name() == "Gumbel")
-        copula = GumbelCopula(theta);
-      // else if (bicop.get_family_name() == "Joe")
-      //   copula = JoeCopula(theta);
-      else if (bicop.get_family_name() == "Tawn")
-      {
-        const Scalar psi1 = bicop.get_parameters()(0, 0);
-        const Scalar psi2 = bicop.get_parameters()(1, 0);
-        const Scalar thetaTawn = bicop.get_parameters()(2, 0);
-        copula = TawnCopula(thetaTawn, psi1, psi2);
-      }
-      if (copula.getDimension() == 2)
-      {
-        if (hasVarNames) copula.setDescription(varNames);
-        int rotation = bicop.get_rotation();
-        if (rotation == 0)
-          return copula;
-        else
-          return RotatedCopula(copula, rotation);
-      }
+      std::stable_sort(idx.begin(), idx.end(), [&](const UnsignedInteger a, const UnsignedInteger b) {
+        return sample(a, j) < sample(b, j);
+      });
+      for (UnsignedInteger pos = 0; pos < size; ++pos)
+        rootPseudos[j][idx[pos]] = clipPseudo(static_cast<Scalar>(pos + 1) / (static_cast<Scalar>(size) + 1.0));
     }
   }
+
+  std::vector<std::vector<EdgeFit>> levels;
+  std::vector<EdgeFit> prevEdges;
+  for (UnsignedInteger level = 0; level + 1 < dimension; ++level)
+  {
+    const UnsignedInteger nnodes = (level == 0) ? dimension : static_cast<UnsignedInteger>(prevEdges.size());
+    struct Candidate
+    {
+      UnsignedInteger i;
+      UnsignedInteger j;
+      double weight;
+      std::vector<double> u;
+      std::vector<double> v;
+      UnsignedInteger shared = 0;
+    };
+    std::vector<Candidate> candidates;
+    for (UnsignedInteger i = 0; i < nnodes; ++i)
+    {
+      for (UnsignedInteger j = i + 1; j < nnodes; ++j)
+      {
+        Candidate cand;
+        cand.i = i;
+        cand.j = j;
+        if (level == 0)
+        {
+          cand.u = rootPseudos[i];
+          cand.v = rootPseudos[j];
+        }
+        else
+        {
+          const EdgeFit & e1 = prevEdges[i];
+          const EdgeFit & e2 = prevEdges[j];
+          const Bool share1 = (e1.end1 == e2.end1 || e1.end1 == e2.end2);
+          const Bool share2 = (e1.end2 == e2.end1 || e1.end2 == e2.end2);
+          if (share1 == share2) continue;  // proximity condition: exactly one shared node
+          cand.shared = share1 ? e1.end1 : e1.end2;
+          cand.u = share1 ? e1.condVgivenU : e1.condUgivenV;
+          cand.v = (cand.shared == e2.end1) ? e2.condVgivenU : e2.condUgivenV;
+        }
+        cand.weight = std::abs(kendallTau(cand.u, cand.v));
+        candidates.push_back(std::move(cand));
+      }
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate & a, const Candidate & b) {
+      if (a.weight != b.weight) return a.weight > b.weight;
+      if (a.i != b.i) return a.i < b.i;
+      return a.j < b.j;
+    });
+    DSU dsu(nnodes);
+    std::vector<Candidate> selected;
+    for (Candidate & cand : candidates)
+    {
+      if (dsu.unite(cand.i, cand.j)) selected.push_back(std::move(cand));
+      if (selected.size() == nnodes - 1) break;
+    }
+    std::sort(selected.begin(), selected.end(), [](const Candidate & a, const Candidate & b) {
+      if (a.i != b.i) return a.i < b.i;
+      return a.j < b.j;
+    });
+
+    std::vector<EdgeFit> levelEdges;
+    for (const Candidate & cand : selected)
+    {
+      EdgeFit edge;
+      edge.end1 = cand.i;
+      edge.end2 = cand.j;
+      edge.u = cand.u;
+      edge.v = cand.v;
+      if (level == 0)
+      {
+        edge.conditioned = {cand.i, cand.j};
+      }
+      else
+      {
+        const EdgeFit & e1 = prevEdges[cand.i];
+        const EdgeFit & e2 = prevEdges[cand.j];
+        const std::vector<UnsignedInteger> all1 = allVars(e1);
+        const std::vector<UnsignedInteger> all2 = allVars(e2);
+        for (UnsignedInteger var : all1)
+          if (std::find(all2.begin(), all2.end(), var) == all2.end())
+            edge.conditioned.push_back(var);
+        for (UnsignedInteger var : all2)
+          if (std::find(all1.begin(), all1.end(), var) == all1.end())
+            edge.conditioned.push_back(var);
+        for (UnsignedInteger var : all1)
+          if (std::find(all2.begin(), all2.end(), var) != all2.end())
+            edge.conditioning.push_back(var);
+        std::sort(edge.conditioning.begin(), edge.conditioning.end());
+        if (edge.conditioned.size() != 2)
+          throw InvalidArgumentException(HERE) << "VineCopulaFactory: invalid vine structure";
+      }
+      const PairFit fit = selectBivariate(cand.u, cand.v, allowRotations_);
+      edge.base = fit.base;
+      edge.copula = fit.copula;
+      edge.rotation = fit.rotation;
+      if (level + 2 < dimension)
+        computeChildPseudos(edge);
+      levelEdges.push_back(std::move(edge));
+    }
+    levels.push_back(levelEdges);
+    prevEdges = std::move(levelEdges);
+  }
+
+  if (native_ && dimension == 2)
+    return finish(levels[0][0].copula);
+
+  std::vector<vinecopulib::RVineTrees::Tree> trees;
+  for (const std::vector<EdgeFit> & levelEdges : levels)
+  {
+    vinecopulib::RVineTrees::Tree tree;
+    for (const EdgeFit & edge : levelEdges)
+    {
+      std::vector<size_t> conditioning;
+      for (UnsignedInteger var : edge.conditioning) conditioning.push_back(var + 1);
+      tree.push_back(vinecopulib::RVineTrees::Edge(edge.conditioned[0] + 1, edge.conditioned[1] + 1,
+                                                   conditioning, toBicop(edge.base, edge.rotation)));
+    }
+    trees.push_back(std::move(tree));
+  }
+  vinecopulib::RVineTrees rt(dimension, trees);
+  const vinecopulib::RVineTrees::Decomposition decomposition = rt.to_struct_array();
+  vinecopulib::RVineStructure structure(rt);
+  Pointer<vinecopulib::Vinecop> p_vinecop = new vinecopulib::Vinecop(structure, decomposition.pair_copulas);
   Distribution result = VinecopCopula(p_vinecop);
-  if (hasVarNames) result.setDescription(varNames);
-  return result;
+  return finish(result);
 }
 
 
