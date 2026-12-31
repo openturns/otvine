@@ -33,7 +33,7 @@ namespace OTVINE
  * @class VineCopula
  *
  * VineCopula is a vine copula built from a R-Vine matrix using a simplified syntax.
- * Use addArc() to add pair-copulas tree by tree.
+ * Use addEdge() to add pair-copulas tree by tree.
  */
 typedef OT::Collection<OT::Distribution> DistributionCollection;
 
@@ -103,7 +103,7 @@ public:
   void load(OT::Advocate & adv) override;
 
   /** Add a pair-copula to the vine */
-  void addArc(const OT::Indices & indices, const OT::Distribution & distribution);
+  void addEdge(const OT::Indices & indices, const OT::Distribution & distribution);
 
   /** Accessor to the R-vine matrix */
   OT::Matrix getMatrix() const;

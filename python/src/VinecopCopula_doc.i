@@ -16,8 +16,8 @@ Examples
 >>> import otvine
 >>> # Build from matrix and copulas
 >>> vine = otvine.VineCopula(3)
->>> vine.addArc([0, 1], ot.FrankCopula(3.0))
->>> vine.addArc([1, 2], ot.GumbelCopula(2.0))
->>> vine.addArc([0, 2], ot.ClaytonCopula(1.5))
+>>> vine.addEdge([0, 1], ot.FrankCopula(3.0))
+>>> vine.addEdge([1, 2], ot.GumbelCopula(2.0))
+>>> vine.addEdge([0, 2], ot.ClaytonCopula(1.5))
 >>> vc = otvine.VinecopCopula(vine.getMatrix(), vine.getCopulaCollection())
 )RAW"

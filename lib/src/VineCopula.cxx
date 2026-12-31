@@ -130,19 +130,19 @@ VineCopula * VineCopula::clone() const
   return new VineCopula(*this);
 }
 
-void VineCopula::addArc(const Indices & indices, const Distribution & distribution)
+void VineCopula::addEdge(const Indices & indices, const Distribution & distribution)
 {
   if (indices.getSize() != 2)
-    throw InvalidArgumentException(HERE) << "VineCopula::addArc expected 2 indices, got " << indices.getSize();
+    throw InvalidArgumentException(HERE) << "VineCopula::addEdge expected 2 indices, got " << indices.getSize();
   if (distribution.getDimension() != 2)
-    throw InvalidArgumentException(HERE) << "VineCopula::addArc expected bivariate distribution, got dimension " << distribution.getDimension();
+    throw InvalidArgumentException(HERE) << "VineCopula::addEdge expected bivariate distribution, got dimension " << distribution.getDimension();
   if (!distribution.isCopula())
-    throw InvalidArgumentException(HERE) << "VineCopula::addArc expected a copula";
+    throw InvalidArgumentException(HERE) << "VineCopula::addEdge expected a copula";
 
   const UnsignedInteger d = getDimension();
   const UnsignedInteger expectedArcs = d * (d - 1) / 2;
   if (arcBuffer_.size() >= expectedArcs)
-    throw InvalidArgumentException(HERE) << "VineCopula::addArc expected at most " << expectedArcs << " arcs";
+    throw InvalidArgumentException(HERE) << "VineCopula::addEdge expected at most " << expectedArcs << " edges";
 
   // Roll back if completing the vine fails (e.g. unsupported arc orientation)
   std::vector<Indices> savedArcBuffer = arcBuffer_;
@@ -470,9 +470,9 @@ void VineCopula::buildMatrix()
   {
     throw InvalidArgumentException(HERE)
         << "VineCopula::buildMatrix expected at most " << expectedArcs
-        << " arcs, got " << arcBuffer_.size();
+        << " edges, got " << arcBuffer_.size();
   }
-  // Extract D-vine order from tree 0 edges (first d-1 arcs)
+  // Extract D-vine order from tree 0 edges (first d-1 edges)
   std::map<UnsignedInteger, std::set<UnsignedInteger>> adj;
   for (UnsignedInteger i = 0; i < d - 1; ++i)
   {
@@ -518,7 +518,7 @@ void VineCopula::buildMatrix()
     for (UnsignedInteger variable : order0)
     {
       if (variable >= d || seen[variable])
-        throw InvalidArgumentException(HERE) << "VineCopula::buildMatrix: first-tree arcs do not form a path";
+        throw InvalidArgumentException(HERE) << "VineCopula::buildMatrix: first-tree edges do not form a path";
       seen[variable] = true;
     }
   }
@@ -566,7 +566,7 @@ void VineCopula::buildMatrix()
 Scalar VineCopula::computePDF(const Point & point) const
 {
   if (matrix_.getNbRows() == 0)
-    throw InvalidArgumentException(HERE) << "VineCopula::computePDF: no arcs added";
+    throw InvalidArgumentException(HERE) << "VineCopula::computePDF: no edges added";
   const UnsignedInteger d = getDimension();
   if (point.getDimension() != d)
     throw InvalidArgumentException(HERE) << "VineCopula::computePDF expected point of dimension " << d << ", got " << point.getDimension();
@@ -636,7 +636,7 @@ Scalar VineCopula::computePDF(const Point & point) const
 Scalar VineCopula::computeCDF(const Point & point) const
 {
   if (matrix_.getNbRows() == 0)
-    throw InvalidArgumentException(HERE) << "VineCopula::computeCDF: no arcs added";
+    throw InvalidArgumentException(HERE) << "VineCopula::computeCDF: no edges added";
   getOrderFromMatrix(matrix_);
   return DistributionImplementation::computeCDF(point);
 }
@@ -847,7 +847,7 @@ Point VineCopula::computeSequentialConditionalPDF(const Point & x, const Indices
 Point VineCopula::getRealization() const
 {
   if (matrix_.getNbRows() == 0)
-    throw InvalidArgumentException(HERE) << "VineCopula::getRealization: no arcs added";
+    throw InvalidArgumentException(HERE) << "VineCopula::getRealization: no edges added";
   const UnsignedInteger d = getDimension();
   if (copulaCollection_.getSize() != d * (d - 1) / 2)
     throw InvalidArgumentException(HERE) << "VineCopula::getRealization: inconsistent pair-copula collection";

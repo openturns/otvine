@@ -2,11 +2,11 @@
 R"RAW(Vine copula (D-vine) built with a simplified syntax.
 
 This class implements a D-vine copula using native OpenTURNS distribution objects.
-It provides :meth:`addArc` to incrementally build the vine by adding pair-copulas
+It provides :meth:`addEdge` to incrementally build the vine by adding pair-copulas
 tree by tree.
 
-The first ``d - 1`` arcs form the first tree and determine the D-vine order.
-The next ``d - 2`` arcs form the second tree, and so on.
+The first ``d - 1`` edges form the first tree and determine the D-vine order.
+The next ``d - 2`` edges form the second tree, and so on.
 
 Available methods: :meth:`computePDF`, :meth:`computeCDF`, :meth:`getRealization`,
 :meth:`getSample`.
@@ -14,8 +14,8 @@ Available methods: :meth:`computePDF`, :meth:`computeCDF`, :meth:`getRealization
 Parameters
 ----------
 dimension : int, optional
-    Dimension of the vine copula. Additional arcs are added via
-    :meth:`addArc`.
+    Dimension of the vine copula. Additional edges are added via
+    :meth:`addEdge`.
 matrix : :class:`~openturns.Matrix`, optional
     R-vine matrix. Required with ``copulas``.
 copulas : sequence of :class:`~openturns.Distribution`, optional
@@ -35,16 +35,16 @@ the v-matrix algorithm (product of pair-copula densities). The
 :meth:`getRealization` method uses the inverse Rosenblatt transform with
 numerical h-function inversion.
 
-Only D-vine structures are supported via :meth:`addArc`.
+Only D-vine structures are supported via :meth:`addEdge`.
 
 Examples
 --------
 >>> import openturns as ot
 >>> import otvine
 >>> copula = otvine.VineCopula(3)
->>> copula.addArc([0, 1], ot.FrankCopula(3.0))
->>> copula.addArc([1, 2], ot.GumbelCopula(2.0))
->>> copula.addArc([0, 2], ot.ClaytonCopula(1.5))
+>>> copula.addEdge([0, 1], ot.FrankCopula(3.0))
+>>> copula.addEdge([1, 2], ot.GumbelCopula(2.0))
+>>> copula.addEdge([0, 2], ot.ClaytonCopula(1.5))
 >>> print(copula)
 VineCopula
 >>> pdf = copula.computePDF([0.3, 0.5, 0.7])
@@ -68,7 +68,7 @@ copulas : sequence of :class:`~openturns.Distribution`
     The pair-copulas stored in tree-by-tree order.
 )RAW"
 
-%feature("docstring") OTVINE::VineCopula::addArc
+%feature("docstring") OTVINE::VineCopula::addEdge
 R"RAW(Add a pair-copula to the vine.
 
 Parameters
@@ -80,10 +80,10 @@ distribution : :class:`~openturns.Distribution`
 
 Notes
 -----
-Arcs must be added tree-by-tree in D-vine order:
+Edges must be added tree-by-tree in D-vine order:
 
-- The first ``d - 1`` arcs define the first tree (consecutive pairs).
-- The next ``d - 2`` arcs define the second tree (gap-2 pairs).
+- The first ``d - 1`` edges define the first tree (consecutive pairs).
+- The next ``d - 2`` edges define the second tree (gap-2 pairs).
 - Continue until the single last arc connects the first and last variable.
 
 Examples
@@ -91,8 +91,8 @@ Examples
 >>> import openturns as ot
 >>> import otvine
 >>> copula = otvine.VineCopula(3)
->>> copula.addArc([0, 1], ot.FrankCopula(3.0))
->>> copula.addArc([1, 2], ot.GumbelCopula(2.0))
->>> copula.addArc([0, 2], ot.ClaytonCopula(1.5))
+>>> copula.addEdge([0, 1], ot.FrankCopula(3.0))
+>>> copula.addEdge([1, 2], ot.GumbelCopula(2.0))
+>>> copula.addEdge([0, 2], ot.ClaytonCopula(1.5))
 )RAW"
 
