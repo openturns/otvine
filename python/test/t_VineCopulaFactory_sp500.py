@@ -6,8 +6,8 @@ test_vine_copula.py (BSD-3-Clause, skfolio developers), including its
 S&P 500 dataset (sp500_dataset.csv.gz, copied from skfolio).
 
 Differences vs skfolio: marginals are fitted with OpenTURNS
-factories (Normal, Student) and a Nelder-Mead MLE for JohnsonSU
-(otvine.JohnsonSU), selected by AIC as in skfolio's
+factories (Normal, Student) and otvine's JohnsonSUFactory
+(moments start, maximum-likelihood), selected by AIC as in skfolio's
 select_univariate_dist. The vine is fitted by otvine's
 VineCopulaFactory (Dissmann sequential algorithm, general R-vine)
 on the marginal-CDF transformed data. Sampling, conditional
@@ -65,23 +65,9 @@ def _nelder_mead(func, x0, step, maxiter=2000, tol=1e-10):
 
 
 def _fit_johnsonsu(values, column):
-    mean = sum(values) / len(values)
-    std = math.sqrt(sum((x - mean) ** 2 for x in values) / len(values))
-    median = sorted(values)[len(values) // 2]
-
-    def neg_log_likelihood(params):
-        a, log_b, loc, log_scale = params
-        try:
-            dist = otvine.JohnsonSU(a, math.exp(log_b), loc, math.exp(log_scale))
-            return -dist.computeLogPDF(column).computeMean()[0] * len(values)
-        except Exception:
-            return 1e300
-
-    opt, _ = _nelder_mead(neg_log_likelihood,
-                          [0.0, 0.0, median, math.log(std)],
-                          [0.1, 0.1, 0.1 * std, 0.1])
-    a, b, loc, scale = opt[0], math.exp(opt[1]), opt[2], math.exp(opt[3])
-    return otvine.JohnsonSU(a, b, loc, scale), {"a_": a, "b_": b, "loc_": loc, "scale_": scale}
+    dist = otvine.JohnsonSUFactory().buildAsJohnsonSU(column)
+    a, b, loc, scale = dist.getParameter()
+    return dist, {"a_": a, "b_": b, "loc_": loc, "scale_": scale}
 
 
 def _fit_student(values, column):
@@ -798,13 +784,15 @@ for level, expected_level in enumerate(expected_trees):
             f"tree {level} edge {(a, b)}: {copula_family} != {family}")
         if expected_param is None:
             continue
+        # Expected parameters are rounded to 3 decimals in skfolio's
+        # fixture, hence the 1e-3 absolute tolerance (as for marginals).
         if family == "GaussianCopula":
-            ott.assert_almost_equal(params[0], expected_param, 1e-2, 1e-8)
+            ott.assert_almost_equal(params[0], expected_param, 1e-2, 1e-3)
         elif family == "StudentTCopula":
-            ott.assert_almost_equal(params[1], expected_param[0], 1e-2, 1e-8)
-            ott.assert_almost_equal(params[0], expected_param[1], 1e-2, 1e-8)
+            ott.assert_almost_equal(params[1], expected_param[0], 1e-2, 1e-3)
+            ott.assert_almost_equal(params[0], expected_param[1], 1e-2, 1e-3)
         else:
-            ott.assert_almost_equal(params[0], expected_param[0], 1e-2, 1e-8)
+            ott.assert_almost_equal(params[0], expected_param[0], 1e-2, 1e-3)
             assert rotation == expected_param[1], (
                 f"tree {level} edge {(a, b)}: rotation {rotation} != {expected_param[1]}")
 
