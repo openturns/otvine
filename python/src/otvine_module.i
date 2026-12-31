@@ -19,6 +19,7 @@
 // The new classes
 %include otvine/otvineprivate.hxx
 %include RotatedCopula.i
+%include Joe93Copula.i
 %include TawnCopula.i
 %include VineCopula.i
 #ifdef OTVINE_HAVE_VINECOPULIB

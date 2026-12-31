@@ -60,6 +60,7 @@ endif ()
 
 ot_add_python_module( ${PACKAGE_NAME} ${PACKAGE_NAME}_module.i
                       RotatedCopula.i RotatedCopula_doc.i
+                      Joe93Copula.i Joe93Copula_doc.i
                       TawnCopula.i TawnCopula_doc.i
                       VineCopula.i VineCopula_doc.i
                       ${OTVINE_SWIG_VINECOPULIB_FILES}

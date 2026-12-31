@@ -12,3 +12,4 @@ API Reference
     VineEdge
     RotatedCopula
     TawnCopula
+    Joe93Copula
