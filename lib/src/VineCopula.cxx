@@ -479,13 +479,82 @@ UnsignedInteger arcIndex(UnsignedInteger tree, UnsignedInteger edge, UnsignedInt
   return tree * d - tree * (tree + 1) / 2 + edge;
 }
 
-// Compute F(v | u) for the "right side" pseudo-observation
-// Uses the analytical conditional CDF P(Var_2 <= v | Var_1 = u)
-Scalar hfunc2(const Distribution & copula, Scalar v, Scalar u)
+// P(Var_2 <= v | Var_1 = u) for a bivariate copula, unwrapping
+// rotations analytically (with (A, B) the base pair, the rotated pair
+// is (U, V) = (1-B, A) at 90, (1-A, 1-B) at 180, (B, 1-A) at 270).
+Scalar condGivenFirst(const Distribution & copula, Scalar v, Scalar u)
 {
   if (v <= 0.0) return 0.0;
   if (v >= 1.0) return 1.0;
-  return copula.computeConditionalCDF(v, Point(1, u));
+  const RotatedCopula * p_rotated = dynamic_cast<const RotatedCopula *>(copula.getImplementation().get());
+  if (p_rotated)
+  {
+    const Distribution base = p_rotated->getCopula();
+    switch (p_rotated->getRotation() % 360)
+    {
+      case 0:
+        return condGivenFirst(base, v, u);
+      case 90:
+        // P(V <= v | U = u) = P(A <= v | B = 1-u)
+        if (isExchangeable(base))
+          return SpecFunc::Clip01(base.computeConditionalCDF(v, Point(1, 1.0 - u)));
+        break;
+      case 180:
+        return 1.0 - condGivenFirst(base, 1.0 - v, 1.0 - u);
+      case 270:
+        // P(V <= v | U = u) = 1 - P(A <= 1-v | B = u)
+        if (isExchangeable(base))
+          return 1.0 - SpecFunc::Clip01(base.computeConditionalCDF(1.0 - v, Point(1, u)));
+        break;
+      default:
+        break;
+    }
+    // Non-exchangeable base at 90/270: fall through to the generic
+    // conditional CDF of the rotated copula
+  }
+  return SpecFunc::Clip01(copula.computeConditionalCDF(v, Point(1, u)));
+}
+
+// P(Var_1 <= u | Var_2 = v) for a bivariate copula. OpenTURNS only
+// provides the analytical conditional CDF of the second variable
+// given the first, so for non-exchangeable copulas (other than
+// rotations of exchangeable bases, handled analytically) use
+// F(u | v) = dC(u, v)/dv by central difference.
+Scalar condGivenSecond(const Distribution & copula, Scalar u, Scalar v)
+{
+  if (u <= 0.0) return 0.0;
+  if (u >= 1.0) return 1.0;
+  if (isExchangeable(copula))
+    return condGivenFirst(copula, u, v);
+  const RotatedCopula * p_rotated = dynamic_cast<const RotatedCopula *>(copula.getImplementation().get());
+  if (p_rotated && isExchangeable(p_rotated->getCopula()))
+  {
+    const Distribution & base = p_rotated->getCopula();
+    switch (p_rotated->getRotation() % 360)
+    {
+      case 0:
+        return condGivenSecond(base, u, v);
+      case 90:
+        // P(U <= u | V = v) = 1 - P(B <= 1-u | A = v)
+        return 1.0 - condGivenFirst(base, 1.0 - u, v);
+      case 270:
+        // P(U <= u | V = v) = P(B <= u | A = 1-v)
+        return condGivenFirst(base, u, 1.0 - v);
+      default:
+        break;
+    }
+  }
+  const Scalar h = 1e-6;
+  const Scalar v0 = std::max(0.0, v - h);
+  const Scalar v1 = std::min(1.0, v + h);
+  const Scalar value = (copula.computeCDF(Point({u, v1})) - copula.computeCDF(Point({u, v0}))) / (v1 - v0);
+  return SpecFunc::Clip01(value);
+}
+
+// Compute F(v | u) for the "right side" pseudo-observation
+Scalar hfunc2(const Distribution & copula, Scalar v, Scalar u)
+{
+  return condGivenFirst(copula, v, u);
 }
 
 // Inverse of hfunc2: find v such that hfunc2(copula, v, u) = q
@@ -498,22 +567,11 @@ Scalar hfunc2_inv(const Distribution & copula, Scalar q, Scalar u)
 }
 
 // Compute F(u | v) for the "left side" pseudo-observation, i.e.
-// P(Var_1 <= u | Var_2 = v).  OpenTURNS only provides the analytical
-// conditional CDF of the second variable given the first, and there is
-// no transposed-copula facility; for a copula with uniform marginals
-// F(u | v) = dC(u, v)/dv, evaluated here by central difference.
-// For an exchangeable copula the analytical conditional CDF applies.
+// P(Var_1 <= u | Var_2 = v)
 Scalar hfunc1(const Distribution & copula, Scalar u, Scalar v, const Bool exchangeable)
 {
-  if (u <= 0.0) return 0.0;
-  if (u >= 1.0) return 1.0;
-  if (exchangeable)
-    return copula.computeConditionalCDF(u, Point(1, v));
-  const Scalar h = 1e-6;
-  const Scalar v0 = std::max(0.0, v - h);
-  const Scalar v1 = std::min(1.0, v + h);
-  const Scalar value = (copula.computeCDF(Point({u, v1})) - copula.computeCDF(Point({u, v0}))) / (v1 - v0);
-  return SpecFunc::Clip01(value);
+  if (exchangeable) return condGivenFirst(copula, u, v);
+  return condGivenSecond(copula, u, v);
 }
 
 // Build the R-vine matrix for a D-vine with given order (0-based).
@@ -1134,21 +1192,73 @@ void VineCopula::buildMatrix()
 
 Scalar VineCopula::computePDF(const Point & point) const
 {
+  return std::exp(computeLogPDF(point));
+}
+
+Scalar VineCopula::computeLogPDF(const Point & point) const
+{
   if (matrix_.getNbRows() == 0)
-    throw InvalidArgumentException(HERE) << "VineCopula::computePDF: no edges added";
+    throw InvalidArgumentException(HERE) << "VineCopula::computeLogPDF: no edges added";
   const UnsignedInteger d = getDimension();
   if (point.getDimension() != d)
-    throw InvalidArgumentException(HERE) << "VineCopula::computePDF expected point of dimension " << d << ", got " << point.getDimension();
+    throw InvalidArgumentException(HERE) << "VineCopula::computeLogPDF expected point of dimension " << d << ", got " << point.getDimension();
   if (copulaCollection_.getSize() != d * (d - 1) / 2)
-    throw InvalidArgumentException(HERE) << "VineCopula::computePDF: inconsistent pair-copula collection";
+    throw InvalidArgumentException(HERE) << "VineCopula::computeLogPDF: inconsistent pair-copula collection";
   std::vector<UnsignedInteger> order;
   std::vector<std::vector<UnsignedInteger>> structArray;
   decodeStructFromMatrix(matrix_, order, structArray);
   const UnsignedInteger nbTrees = d - 1;
 
+  // Positional edge (t, e): conditioned pair (order[e], structArray[t][e])
+  // given conditioning set {structArray[k][e] : k < t} (see getEdges()).
+  // Left pseudo F(order[e] | C) always comes from edge (t-1, e) (same
+  // column, first conditioned variable). Right pseudo F(b | C) comes
+  // from the unique tree-(t-1) edge whose conditioned pair contains b
+  // and whose conditioning set union the other conditioned variable
+  // equals C (proximity condition); this is not always edge e+1 for a
+  // general R-vine, so it is searched for explicitly.
+  struct RightSource
+  {
+    UnsignedInteger edge = 0;
+    Bool bIsFirst = false;
+  };
+  std::vector<std::vector<RightSource>> rightSources(nbTrees);
+  for (UnsignedInteger t = 1; t < nbTrees; ++t)
+  {
+    rightSources[t].assign(d - 1 - t, RightSource());
+    for (UnsignedInteger e = 0; e + t + 1 < d; ++e)
+    {
+      const UnsignedInteger b = structArray[t][e];
+      Bool found = false;
+      for (UnsignedInteger e2 = 0; e2 + t < d && !found; ++e2)
+      {
+        const UnsignedInteger pair1 = order[e2];
+        const UnsignedInteger pair2 = structArray[t - 1][e2];
+        if (b != pair1 && b != pair2) continue;
+        const UnsignedInteger other = (b == pair1) ? pair2 : pair1;
+        // Conditioning set of edge (t-1, e2) is structArray[k][e2], k < t-1;
+        // required set is {other} union that set, of size t.
+        Bool matches = true;
+        for (UnsignedInteger k = 0; k < t && matches; ++k)
+        {
+          const UnsignedInteger needed = structArray[k][e];
+          matches = (needed == other);
+          for (UnsignedInteger k2 = 0; k2 + 1 < t && !matches; ++k2)
+            matches = (needed == structArray[k2][e2]);
+        }
+        if (matches)
+        {
+          rightSources[t][e] = {e2, b == pair1};
+          found = true;
+        }
+      }
+      if (!found)
+        throw InvalidArgumentException(HERE) << "VineCopula: invalid R-vine matrix (no source edge for tree " << t << ", edge " << e << ")";
+    }
+  }
+
   // L[t][e] / R[t][e]: left/right pseudo-observations of positional
-  // edge (t, e), i.e. F(a | C) and F(b | C) for its conditioned pair
-  // (a, b) given its conditioning set C (see decodeStructFromMatrix).
+  // edge (t, e), i.e. F(a | C) and F(b | C) for its conditioned pair.
   std::vector<std::vector<Scalar>> L(nbTrees);
   std::vector<std::vector<Scalar>> R(nbTrees);
   for (UnsignedInteger t = 0; t < nbTrees; ++t)
@@ -1164,11 +1274,11 @@ Scalar VineCopula::computePDF(const Point & point) const
     R[0][e] = point[structArray[0][e]];
   }
 
-  Scalar pdf = 1.0;
+  Scalar logpdf = 0.0;
 
   // Density contribution for tree 0
   for (UnsignedInteger e = 0; e < d - 1; ++e)
-    pdf *= copulaCollection_[e].computePDF(Point({L[0][e], R[0][e]}));
+    logpdf += copulaCollection_[e].computeLogPDF(Point({L[0][e], R[0][e]}));
 
   // Higher trees
   for (UnsignedInteger t = 1; t < nbTrees; ++t)
@@ -1176,33 +1286,31 @@ Scalar VineCopula::computePDF(const Point & point) const
     const UnsignedInteger nbEdges = d - 1 - t;
     for (UnsignedInteger e = 0; e < nbEdges; ++e)
     {
-      // Left pseudo: F(u_e | u_{e+1}, ..., u_{e+t})
-      // Uses hfunc1 from copula C_{e, e+t} at tree t-1, edge e
+      // Left pseudo from edge (t-1, e) of the same column
       {
         const UnsignedInteger idx = arcIndex(t - 1, e, d);
         L[t][e] = hfunc1(copulaCollection_[idx], L[t - 1][e], R[t - 1][e],
                          idx < exchangeable_.size() ? exchangeable_[idx] : isExchangeable(copulaCollection_[idx]));
       }
 
-      // Right pseudo: F(b | C) from the right previous edge (t-1, e+1),
-      // whose conditioned pair is (order[e+1], struct(t-1, e+1)): b is
-      // one of the two, selected by hfunc1/hfunc2 accordingly.
+      // Right pseudo from the source edge found above
       {
-        const UnsignedInteger idx = arcIndex(t - 1, e + 1, d);
-        if (structArray[t][e] == order[e + 1])
-          R[t][e] = hfunc1(copulaCollection_[idx], L[t - 1][e + 1], R[t - 1][e + 1],
+        const RightSource & src = rightSources[t][e];
+        const UnsignedInteger idx = arcIndex(t - 1, src.edge, d);
+        if (src.bIsFirst)
+          R[t][e] = hfunc1(copulaCollection_[idx], L[t - 1][src.edge], R[t - 1][src.edge],
                            idx < exchangeable_.size() ? exchangeable_[idx] : isExchangeable(copulaCollection_[idx]));
         else
-          R[t][e] = hfunc2(copulaCollection_[idx], R[t - 1][e + 1], L[t - 1][e + 1]);
+          R[t][e] = hfunc2(copulaCollection_[idx], R[t - 1][src.edge], L[t - 1][src.edge]);
       }
 
       // Density contribution for this edge
       const UnsignedInteger idx = arcIndex(t, e, d);
-      pdf *= copulaCollection_[idx].computePDF(Point({L[t][e], R[t][e]}));
+      logpdf += copulaCollection_[idx].computeLogPDF(Point({L[t][e], R[t][e]}));
     }
   }
 
-  return pdf;
+  return logpdf;
 }
 
 Scalar VineCopula::computeCDF(const Point & point) const
