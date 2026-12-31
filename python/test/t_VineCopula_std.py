@@ -147,6 +147,27 @@ ott.assert_almost_equal(loaded_partial.computePDF(u), pdf)
 os.remove("vine_copula_partial.xml")
 
 print()
+print("=== General R-vine (C-vine star) via graph constructor ===")
+star = otvine.VineCopula(["A", "B", "C", "D"], [
+    otvine.VineEdge("A", "B", [], ot.FrankCopula(3.0)),
+    otvine.VineEdge("A", "C", [], ot.GumbelCopula(2.0)),
+    otvine.VineEdge("A", "D", [], ot.ClaytonCopula(1.5)),
+    otvine.VineEdge("B", "C", ["A"], ot.FrankCopula(2.0)),
+    otvine.VineEdge("B", "D", ["A"], ot.GumbelCopula(1.5)),
+    otvine.VineEdge("C", "D", ["A", "B"], ot.ClaytonCopula(2.0)),
+])
+u_star = [0.3, 0.5, 0.7, 0.4]
+assert star.computePDF(u_star) > 0.0
+rebuilt_star = otvine.VineCopula(list(star.getDescription()), star.getEdges())
+ott.assert_almost_equal(rebuilt_star.computePDF(u_star), star.computePDF(u_star))
+if hasattr(otvine, "VinecopCopula"):
+    reference_star = otvine.VinecopCopula(star.getMatrix(),
+                                          star.getCopulaCollection())
+    ott.assert_almost_equal(star.computePDF(u_star),
+                            reference_star.computePDF(u_star), 1e-9, 1e-12)
+assert star.getSample(10).getDimension() == 4
+
+print()
 print("=== Component pool (named variables) ===")
 named = otvine.VineCopula(["A", "B", "C"])
 assert named.getComponentId("B") == 1

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <set>
 #include <vector>
@@ -90,6 +91,34 @@ std::vector<UnsignedInteger> orderFromFirstTree(const std::vector<Indices> & arc
 UnsignedInteger vinePosition(const std::vector<UnsignedInteger> & order, const UnsignedInteger variable);
 UnsignedInteger arcIndex(UnsignedInteger tree, UnsignedInteger edge, UnsignedInteger d);
 std::vector<UnsignedInteger> getOrderFromMatrix(const Matrix & matrix);
+Bool exchangeableAt(const PersistentCollection<Distribution> & collection,
+                    const std::vector<Bool> & flags, const UnsignedInteger idx);
+void decodeStructFromMatrix(const Matrix & matrix,
+                            std::vector<UnsignedInteger> & order,
+                            std::vector<std::vector<UnsignedInteger>> & structArray);
+
+struct GraphEdgeIn
+{
+  UnsignedInteger a = 0;
+  UnsignedInteger b = 0;
+  std::vector<UnsignedInteger> conditioning;
+};
+
+struct PeelLocation
+{
+  UnsignedInteger tree = 0;
+  UnsignedInteger edge = 0;
+  Bool flipped = false;
+};
+
+struct PeelResult
+{
+  std::vector<UnsignedInteger> order;
+  std::vector<std::vector<UnsignedInteger>> structArray;
+  std::vector<std::vector<PeelLocation>> locations;
+};
+
+PeelResult peelTrees(const std::vector<std::vector<GraphEdgeIn>> & trees, const UnsignedInteger d);
 
 } // anonymous namespace
 
@@ -135,8 +164,75 @@ VineCopula::VineCopula(const Description & names)
 VineCopula::VineCopula(const Description & names, const VineEdgeCollection & edges)
   : VineCopula(names)
 {
+  const UnsignedInteger d = getDimension();
+  if (d == 1)
+  {
+    if (edges.getSize() != 0)
+      throw InvalidArgumentException(HERE) << "VineCopula expected no edges for dimension 1";
+    matrix_ = Matrix(1, 1);
+    matrix_(0, 0) = 1.0;
+    return;
+  }
+  std::vector<std::vector<GraphEdgeIn>> trees(d - 1);
+  std::vector<std::vector<Distribution>> copulasByLevel(d - 1);
+  std::vector<Indices> suppliedPairs;
   for (UnsignedInteger i = 0; i < edges.getSize(); ++i)
-    addEdge(edges[i].first, edges[i].second, edges[i].conditioning, edges[i].copula);
+  {
+    const VineEdge & edge = edges[i];
+    const UnsignedInteger a = getComponentId(edge.first);
+    const UnsignedInteger b = getComponentId(edge.second);
+    if (a == b)
+      throw InvalidArgumentException(HERE) << "VineCopula expected two distinct components, got \"" << edge.first << "\" twice";
+    if (edge.copula.getDimension() != 2)
+      throw InvalidArgumentException(HERE) << "VineCopula expected bivariate distribution, got dimension " << edge.copula.getDimension();
+    if (!edge.copula.isCopula())
+      throw InvalidArgumentException(HERE) << "VineCopula expected a copula";
+    std::vector<UnsignedInteger> conditioning;
+    for (UnsignedInteger k = 0; k < edge.conditioning.getSize(); ++k)
+    {
+      const UnsignedInteger id = getComponentId(edge.conditioning[k]);
+      if (id == a || id == b)
+        throw InvalidArgumentException(HERE) << "VineCopula conditioning component \"" << edge.conditioning[k] << "\" must differ from the conditioned pair";
+      if (std::find(conditioning.begin(), conditioning.end(), id) != conditioning.end())
+        throw InvalidArgumentException(HERE) << "VineCopula duplicate conditioning component \"" << edge.conditioning[k] << "\"";
+      conditioning.push_back(id);
+    }
+    std::sort(conditioning.begin(), conditioning.end());
+    const UnsignedInteger level = conditioning.size();
+    if (level + 1 >= d)
+      throw InvalidArgumentException(HERE) << "VineCopula conditioning set of size " << level << " is too large for dimension " << d;
+    trees[level].push_back({a, b, conditioning});
+    copulasByLevel[level].push_back(edge.copula);
+    Indices pair(2);
+    pair[0] = a;
+    pair[1] = b;
+    suppliedPairs.push_back(pair);
+  }
+  for (UnsignedInteger level = 0; level + 1 < d; ++level)
+    if (trees[level].size() != d - 1 - level)
+      throw InvalidArgumentException(HERE) << "VineCopula expected " << d - 1 - level << " edges at tree level " << level << ", got " << trees[level].size();
+  const PeelResult peel = peelTrees(trees, d);
+  matrix_ = Matrix(d, d);
+  for (UnsignedInteger t = 0; t + 1 < d; ++t)
+    for (UnsignedInteger e = 0; e + 1 + t < d; ++e)
+      matrix_(t, e) = static_cast<Scalar>(peel.structArray[t][e]) + 1.0;
+  for (UnsignedInteger i = 0; i < d; ++i)
+    matrix_(d - 1 - i, i) = static_cast<Scalar>(peel.order[i]) + 1.0;
+  copulaCollection_ = PersistentCollection<Distribution>(d * (d - 1) / 2);
+  for (UnsignedInteger t = 0; t + 1 < d; ++t)
+  {
+    for (UnsignedInteger e = 0; e + 1 + t < d; ++e)
+    {
+      const PeelLocation & loc = peel.locations[t][e];
+      const Distribution & srcCopula = copulasByLevel[loc.tree][loc.edge];
+      if (loc.flipped && !isExchangeable(srcCopula))
+        throw InvalidArgumentException(HERE) << "VineCopula: edge (" << trees[loc.tree][loc.edge].a << ", " << trees[loc.tree][loc.edge].b
+            << ") is supplied in reverse orientation and its copula is not exchangeable";
+      copulaCollection_[arcIndex(t, e, d)] = srcCopula;
+    }
+  }
+  arcBuffer_ = suppliedPairs;
+  exchangeable_ = exchangeableFlags(copulaCollection_);
 }
 
 UnsignedInteger VineCopula::addComponent(const String & name)
@@ -308,16 +404,18 @@ VineEdgeCollection VineCopula::getEdges() const
   const UnsignedInteger d = getDimension();
   if (matrix_.getNbRows() > 0)
   {
-    const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+    std::vector<UnsignedInteger> order;
+    std::vector<std::vector<UnsignedInteger>> structArray;
+    decodeStructFromMatrix(matrix_, order, structArray);
     for (UnsignedInteger tree = 0; tree + 1 < d; ++tree)
     {
       for (UnsignedInteger e = 0; e + 1 + tree < d; ++e)
       {
         VineEdge edge;
         edge.first = getComponentName(order[e]);
-        edge.second = getComponentName(order[e + tree + 1]);
-        for (UnsignedInteger k = e + 1; k < e + tree + 1; ++k)
-          edge.conditioning.add(getComponentName(order[k]));
+        edge.second = getComponentName(structArray[tree][e]);
+        for (UnsignedInteger k = 0; k < tree; ++k)
+          edge.conditioning.add(getComponentName(structArray[k][e]));
         edge.copula = copulaCollection_[arcIndex(tree, e, d)];
         edges.add(edge);
       }
@@ -451,6 +549,281 @@ std::vector<UnsignedInteger> getOrderFromMatrix(const Matrix & matrix)
   if (!(buildDVineMatrix(order) == matrix))
     throw InvalidArgumentException(HERE) << "VineCopula: only D-vine matrices are supported";
   return order;
+}
+
+// Decode (order, struct array) from an R-vine matrix (1-based entries
+// converted to 0-based variable indices).
+void decodeStructFromMatrix(const Matrix & matrix,
+                            std::vector<UnsignedInteger> & order,
+                            std::vector<std::vector<UnsignedInteger>> & structArray)
+{
+  const UnsignedInteger d = matrix.getNbRows();
+  if (d == 0 || matrix.getNbColumns() != d)
+    throw InvalidArgumentException(HERE) << "VineCopula expected a non-empty square matrix";
+  order.assign(d, 0);
+  std::vector<Bool> seen(d, false);
+  for (UnsignedInteger i = 0; i < d; ++i)
+  {
+    const Scalar entry = matrix(d - 1 - i, i);
+    if (entry < 1.0 || entry > static_cast<Scalar>(d) || std::floor(entry) != entry)
+      throw InvalidArgumentException(HERE) << "VineCopula: invalid R-vine matrix";
+    const UnsignedInteger variable = static_cast<UnsignedInteger>(entry) - 1;
+    if (seen[variable])
+      throw InvalidArgumentException(HERE) << "VineCopula: invalid R-vine matrix";
+    seen[variable] = true;
+    order[i] = variable;
+  }
+  structArray.assign(d > 0 ? d - 1 : 0, std::vector<UnsignedInteger>());
+  for (UnsignedInteger t = 0; t + 1 < d; ++t)
+    structArray[t].assign(d - 1 - t, 0);
+  for (UnsignedInteger e = 0; e + 1 < d; ++e)
+  {
+    std::vector<Bool> inColumn(d, false);
+    inColumn[order[e]] = true;
+    for (UnsignedInteger t = 0; t + 1 + e < d; ++t)
+    {
+      const Scalar entry = matrix(t, e);
+      if (entry < 1.0 || entry > static_cast<Scalar>(d) || std::floor(entry) != entry)
+        throw InvalidArgumentException(HERE) << "VineCopula: invalid R-vine matrix";
+      const UnsignedInteger variable = static_cast<UnsignedInteger>(entry) - 1;
+      if (inColumn[variable])
+        throw InvalidArgumentException(HERE) << "VineCopula: invalid R-vine matrix";
+      inColumn[variable] = true;
+      structArray[t][e] = variable;
+    }
+  }
+}
+
+// Sampling a general R-vine by tree peeling and h-function inversion
+// propagation, following skfolio's VineCopula sampling algorithm.
+Scalar hinv1Samp(const Distribution & copula, const Scalar p, const Scalar q, const Bool exchangeable)
+{
+  Scalar lo = 0.0;
+  Scalar hi = 1.0;
+  for (UnsignedInteger it = 0; it < 80; ++it)
+  {
+    const Scalar mid = 0.5 * (lo + hi);
+    if (hfunc1(copula, mid, q, exchangeable) < p) lo = mid;
+    else hi = mid;
+  }
+  return 0.5 * (lo + hi);
+}
+
+Point sampleGeneralRvine(const Matrix & matrix,
+                         const PersistentCollection<Distribution> & collection,
+                         const std::vector<Bool> & flags)
+{
+  const UnsignedInteger d = matrix.getNbRows();
+  std::vector<UnsignedInteger> order;
+  std::vector<std::vector<UnsignedInteger>> structArray;
+  decodeStructFromMatrix(matrix, order, structArray);
+  const UnsignedInteger truncLvl = d - 1;
+  // Natural-order labels and per-column minima of positions
+  std::vector<UnsignedInteger> posInOrder(d);
+  for (UnsignedInteger j = 0; j < d; ++j) posInOrder[order[j]] = j;
+  std::vector<std::vector<UnsignedInteger>> structNat(truncLvl);
+  for (UnsignedInteger t = 0; t < truncLvl; ++t)
+  {
+    structNat[t].assign(d - 1 - t, 0);
+    for (UnsignedInteger e = 0; e + 1 + t < d; ++e)
+      structNat[t][e] = posInOrder[structArray[t][e]];
+  }
+  // Inverse Rosenblatt transform following vinecopulib's
+  // inverse_rosenblatt_impl (continuous case): hinv2/hfunc1 arrays
+  // indexed [level][natural position].  vinecopulib's hinv2((p, q))
+  // solves F(first <= z | second = q) = p (our hinv1Samp), and its
+  // hfunc1((x, y)) is F(second <= y | first = x) (our hfunc2).
+  std::vector<std::vector<double>> hinv2arr(d + 1, std::vector<double>(d, 0.0));
+  std::vector<std::vector<double>> hfunc1arr(d + 1, std::vector<double>(d, 0.0));
+  for (UnsignedInteger j = 0; j < d; ++j)
+  {
+    const UnsignedInteger lvl = std::min(truncLvl, d - j - 1);
+    double w = RandomGenerator::Generate();
+    w = std::min(1.0 - 1e-9, std::max(1e-9, w));
+    hinv2arr[lvl][j] = w;
+  }
+  if (d >= 1) hfunc1arr[0][d - 1] = hinv2arr[0][d - 1];
+  for (ptrdiff_t var = static_cast<ptrdiff_t>(d) - 2; var >= 0; --var)
+  {
+    const UnsignedInteger varPos = static_cast<UnsignedInteger>(var);
+    const ptrdiff_t treeStart = static_cast<ptrdiff_t>(std::min(truncLvl - 1, d - varPos - 2));
+    for (ptrdiff_t tree = treeStart; tree >= 0; --tree)
+    {
+      const UnsignedInteger t = static_cast<UnsignedInteger>(tree);
+      const UnsignedInteger idx = arcIndex(t, varPos, d);
+      const Distribution & cop = collection[idx];
+      UnsignedInteger mPos = structNat[t][varPos];
+      for (UnsignedInteger k = 0; k < t; ++k)
+        mPos = std::min(mPos, structNat[k][varPos]);
+      const double col0 = hinv2arr[t + 1][varPos];
+      const double col1 = (mPos == structNat[t][varPos]) ? hinv2arr[t][mPos] : hfunc1arr[t][mPos];
+      const double newFirst = hinv1Samp(cop, col0, col1, exchangeableAt(collection, flags, idx));
+      hinv2arr[t][varPos] = newFirst;
+      if (varPos + 1 < d)
+      {
+        const double secondPseudo = cop.computeConditionalCDF(col1, Point({newFirst}));
+        hfunc1arr[t + 1][varPos] = SpecFunc::Clip01(secondPseudo);
+      }
+    }
+  }
+  Point result(d);
+  for (UnsignedInteger j = 0; j < d; ++j)
+    result[order[j]] = SpecFunc::Clip01(hinv2arr[0][j]);
+  return result;
+}
+
+// Leaf-peeling conversion of a tree sequence to (order, struct array,
+PeelResult peelTrees(const std::vector<std::vector<GraphEdgeIn>> & trees, const UnsignedInteger d)
+{
+  struct AugEdge
+  {
+    UnsignedInteger node1 = 0;
+    UnsignedInteger node2 = 0;
+    UnsignedInteger source = 0;
+    const GraphEdgeIn * edge = nullptr;
+    Bool consumed = false;
+  };
+  struct AugTree
+  {
+    std::vector<AugEdge> edges;
+    std::vector<UnsignedInteger> degrees;
+  };
+  const UnsignedInteger truncLvl = trees.size();
+  std::vector<AugTree> augmented(truncLvl);
+  for (UnsignedInteger t = 0; t < truncLvl; ++t)
+  {
+    AugTree atree;
+    if (t == 0)
+    {
+      std::vector<Bool> seenVar(d, false);
+      for (UnsignedInteger i = 0; i < trees[t].size(); ++i)
+      {
+        const GraphEdgeIn & ed = trees[t][i];
+        if (ed.a < d) seenVar[ed.a] = true;
+        if (ed.b < d) seenVar[ed.b] = true;
+        atree.edges.push_back({ed.a, ed.b, i, &ed, false});
+      }
+      for (UnsignedInteger v = 0; v < d; ++v)
+        if (!seenVar[v])
+          throw InvalidArgumentException(HERE) << "VineCopula: tree 0 is missing variable " << v;
+      atree.degrees.assign(d, 0);
+    }
+    else
+    {
+      std::map<std::pair<UnsignedInteger, std::vector<UnsignedInteger>>, UnsignedInteger> lookup;
+      for (UnsignedInteger i = 0; i < augmented[t - 1].edges.size(); ++i)
+      {
+        const GraphEdgeIn & ed = *augmented[t - 1].edges[i].edge;
+        std::vector<UnsignedInteger> key1 = ed.conditioning;
+        key1.insert(std::lower_bound(key1.begin(), key1.end(), ed.b), ed.b);
+        lookup[{ed.a, key1}] = i;
+        std::vector<UnsignedInteger> key2 = ed.conditioning;
+        key2.insert(std::lower_bound(key2.begin(), key2.end(), ed.a), ed.a);
+        lookup[{ed.b, key2}] = i;
+      }
+      for (UnsignedInteger i = 0; i < trees[t].size(); ++i)
+      {
+        const GraphEdgeIn & ed = trees[t][i];
+        std::vector<UnsignedInteger> cond = ed.conditioning;
+        std::sort(cond.begin(), cond.end());
+        auto it1 = lookup.find({ed.a, cond});
+        auto it2 = lookup.find({ed.b, cond});
+        if (it1 == lookup.end() || it2 == lookup.end())
+          throw InvalidArgumentException(HERE) << "VineCopula: proximity condition violated in tree " << t;
+        atree.edges.push_back({it1->second, it2->second, i, &ed, false});
+      }
+      atree.degrees.assign(augmented[t - 1].edges.size(), 0);
+    }
+    for (const AugEdge & e : atree.edges)
+    {
+      atree.degrees[e.node1]++;
+      atree.degrees[e.node2]++;
+    }
+    augmented[t] = std::move(atree);
+  }
+
+  PeelResult result;
+  result.order.assign(d, 0);
+  result.structArray.assign(truncLvl, std::vector<UnsignedInteger>());
+  result.locations.assign(truncLvl, std::vector<PeelLocation>());
+  for (UnsignedInteger t = 0; t < truncLvl; ++t)
+  {
+    result.structArray[t].assign(d - 1 - t, 0);
+    result.locations[t].assign(d - 1 - t, PeelLocation());
+  }
+  for (UnsignedInteger col = 0; col + 1 < d; ++col)
+  {
+    UnsignedInteger t = std::min(truncLvl, d - 1 - col);
+    if (t == 0) t = 1;
+    AugTree & tree = augmented[t - 1];
+    UnsignedInteger diag = 0;
+    Bool foundDiag = false;
+    for (const AugEdge & e : tree.edges)
+    {
+      if (e.consumed) continue;
+      if (tree.degrees[e.node1] == 1)
+      {
+        diag = e.edge->a;
+        foundDiag = true;
+        break;
+      }
+      if (tree.degrees[e.node2] == 1)
+      {
+        diag = e.edge->b;
+        foundDiag = true;
+        break;
+      }
+    }
+    if (!foundDiag)
+      throw InvalidArgumentException(HERE) << "VineCopula: no leaf found while peeling tree " << (t - 1);
+    result.order[col] = diag;
+    std::vector<UnsignedInteger> checkSet;
+    Bool found = false;
+    for (AugEdge & e : tree.edges)
+    {
+      if (e.consumed) continue;
+      const Bool asA = (tree.degrees[e.node1] == 1) && (e.edge->a == diag);
+      const Bool asB = (tree.degrees[e.node2] == 1) && (e.edge->b == diag);
+      if (!asA && !asB) continue;
+      result.structArray[t - 1][col] = asA ? e.edge->b : e.edge->a;
+      result.locations[t - 1][col] = {t - 1, e.source, diag != e.edge->a};
+      checkSet = e.edge->conditioning;
+      tree.degrees[e.node1]--;
+      tree.degrees[e.node2]--;
+      e.consumed = true;
+      found = true;
+      break;
+    }
+    if (!found)
+      throw InvalidArgumentException(HERE) << "VineCopula: diagonal variable is not an available leaf";
+    for (UnsignedInteger k = 1; k < t; ++k)
+    {
+      const UnsignedInteger treeIdx = t - 1 - k;
+      AugTree & ltree = augmented[treeIdx];
+      checkSet.insert(std::lower_bound(checkSet.begin(), checkSet.end(), diag), diag);
+      Bool matched = false;
+      for (AugEdge & e : ltree.edges)
+      {
+        if (e.consumed) continue;
+        std::vector<UnsignedInteger> allIndices = e.edge->conditioning;
+        allIndices.insert(std::lower_bound(allIndices.begin(), allIndices.end(), e.edge->a), e.edge->a);
+        allIndices.insert(std::lower_bound(allIndices.begin(), allIndices.end(), e.edge->b), e.edge->b);
+        if (allIndices != checkSet) continue;
+        result.structArray[treeIdx][col] = (e.edge->a == diag) ? e.edge->b : e.edge->a;
+        result.locations[treeIdx][col] = {treeIdx, e.source, diag != e.edge->a};
+        checkSet = e.edge->conditioning;
+        ltree.degrees[e.node1]--;
+        ltree.degrees[e.node2]--;
+        e.consumed = true;
+        matched = true;
+        break;
+      }
+      if (!matched)
+        throw InvalidArgumentException(HERE) << "VineCopula: proximity condition violated while peeling";
+    }
+  }
+  if (d >= 2) result.order[d - 1] = result.structArray[0][d - 2];
+  return result;
 }
 
 Bool exchangeableAt(const PersistentCollection<Distribution> & collection,
@@ -757,16 +1130,14 @@ Scalar VineCopula::computePDF(const Point & point) const
     throw InvalidArgumentException(HERE) << "VineCopula::computePDF expected point of dimension " << d << ", got " << point.getDimension();
   if (copulaCollection_.getSize() != d * (d - 1) / 2)
     throw InvalidArgumentException(HERE) << "VineCopula::computePDF: inconsistent pair-copula collection";
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  std::vector<std::vector<UnsignedInteger>> structArray;
+  decodeStructFromMatrix(matrix_, order, structArray);
   const UnsignedInteger nbTrees = d - 1;
 
-  // Reorder the point along the D-vine path
-  Point vinePoint(d);
-  for (UnsignedInteger i = 0; i < d; ++i)
-    vinePoint[i] = point[order[i]];
-
-  // L[t][e] = F(u_e | u_{e+1}, ..., u_{e+t})  left pseudo-observations
-  // R[t][e] = F(u_{e+t+1} | u_{e+1}, ..., u_{e+t})  right pseudo-observations
+  // L[t][e] / R[t][e]: left/right pseudo-observations of positional
+  // edge (t, e), i.e. F(a | C) and F(b | C) for its conditioned pair
+  // (a, b) given its conditioning set C (see decodeStructFromMatrix).
   std::vector<std::vector<Scalar>> L(nbTrees);
   std::vector<std::vector<Scalar>> R(nbTrees);
   for (UnsignedInteger t = 0; t < nbTrees; ++t)
@@ -775,11 +1146,11 @@ Scalar VineCopula::computePDF(const Point & point) const
     R[t].resize(d - 1 - t);
   }
 
-  // Tree 0: original values (in vine order)
+  // Tree 0: original values of the conditioned pairs
   for (UnsignedInteger e = 0; e < d - 1; ++e)
   {
-    L[0][e] = vinePoint[e];
-    R[0][e] = vinePoint[e + 1];
+    L[0][e] = point[order[e]];
+    R[0][e] = point[structArray[0][e]];
   }
 
   Scalar pdf = 1.0;
@@ -802,11 +1173,16 @@ Scalar VineCopula::computePDF(const Point & point) const
                          idx < exchangeable_.size() ? exchangeable_[idx] : isExchangeable(copulaCollection_[idx]));
       }
 
-      // Right pseudo: F(u_{e+t+1} | u_{e+1}, ..., u_{e+t})
-      // Uses hfunc2 from copula C_{e+1, e+t+1} at tree t-1, edge e+1
+      // Right pseudo: F(b | C) from the right previous edge (t-1, e+1),
+      // whose conditioned pair is (order[e+1], struct(t-1, e+1)): b is
+      // one of the two, selected by hfunc1/hfunc2 accordingly.
       {
         const UnsignedInteger idx = arcIndex(t - 1, e + 1, d);
-        R[t][e] = hfunc2(copulaCollection_[idx], R[t - 1][e + 1], L[t - 1][e + 1]);
+        if (structArray[t][e] == order[e + 1])
+          R[t][e] = hfunc1(copulaCollection_[idx], L[t - 1][e + 1], R[t - 1][e + 1],
+                           idx < exchangeable_.size() ? exchangeable_[idx] : isExchangeable(copulaCollection_[idx]));
+        else
+          R[t][e] = hfunc2(copulaCollection_[idx], R[t - 1][e + 1], L[t - 1][e + 1]);
       }
 
       // Density contribution for this edge
@@ -822,7 +1198,6 @@ Scalar VineCopula::computeCDF(const Point & point) const
 {
   if (matrix_.getNbRows() == 0)
     throw InvalidArgumentException(HERE) << "VineCopula::computeCDF: no edges added";
-  getOrderFromMatrix(matrix_);
   return DistributionImplementation::computeCDF(point);
 }
 
@@ -833,7 +1208,9 @@ Scalar VineCopula::computeConditionalCDF(const Scalar xj, const Point & xcond) c
     throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional CDF with a conditioning point of dimension greater or equal to the distribution dimension.";
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeConditionalCDF(xj, xcond);
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeConditionalCDF(xj, xcond); }
   if (!isIdentityOrder(order))
     return DistributionImplementation::computeConditionalCDF(xj, xcond);
   Point prefix = xcond;
@@ -852,7 +1229,9 @@ Scalar VineCopula::computeConditionalQuantile(const Scalar p, const Point & xcon
     return p;
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeConditionalQuantile(p, xcond);
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeConditionalQuantile(p, xcond); }
   if (!isIdentityOrder(order))
     return DistributionImplementation::computeConditionalQuantile(p, xcond);
   const UnsignedInteger i = conditioningDimension;
@@ -873,7 +1252,9 @@ Point VineCopula::computeSequentialConditionalCDF(const Point & x) const
     throw InvalidArgumentException(HERE) << "Error: expected a point of dimension=" << getDimension() << ", got dimension=" << x.getDimension();
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeSequentialConditionalCDF(x);
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeSequentialConditionalCDF(x); }
   if (!isIdentityOrder(order))
     return DistributionImplementation::computeSequentialConditionalCDF(x);
   return sequentialCDFPrefix(x, getDimension(), copulaCollection_, exchangeable_, getDimension());
@@ -888,7 +1269,9 @@ Point VineCopula::computeSequentialConditionalQuantile(const Point & q) const
       throw InvalidArgumentException(HERE) << "Error: cannot compute a conditional quantile for a probability level q[" << i << "]=" << q[i] << " outside of [0, 1]";
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeSequentialConditionalQuantile(q);
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeSequentialConditionalQuantile(q); }
   if (!isIdentityOrder(order))
     return DistributionImplementation::computeSequentialConditionalQuantile(q);
   return sequentialQuantilePrefix(q, getDimension(), copulaCollection_, exchangeable_, getDimension());
@@ -900,7 +1283,9 @@ Point VineCopula::computeSequentialConditionalPDF(const Point & x) const
     throw InvalidArgumentException(HERE) << "Error: expected a point of dimension=" << getDimension() << ", got dimension=" << x.getDimension();
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeSequentialConditionalPDF(x);
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeSequentialConditionalPDF(x); }
   if (!isIdentityOrder(order))
     return DistributionImplementation::computeSequentialConditionalPDF(x);
   return sequentialPDFPrefix(x, getDimension(), copulaCollection_, exchangeable_, getDimension());
@@ -938,7 +1323,9 @@ Point VineCopula::computeSequentialConditionalCDF(const Point & x, const Indices
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeSequentialConditionalCDF(x, ordering);
   const UnsignedInteger d = getDimension();
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeSequentialConditionalCDF(x, ordering); }
   if (isVinePrefix(ordering, order))
     return sequentialCDFPrefix(x, dim, copulaCollection_, exchangeable_, d);
   if (dim == 2)
@@ -974,7 +1361,9 @@ Point VineCopula::computeSequentialConditionalQuantile(const Point & q, const In
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeSequentialConditionalQuantile(q, ordering);
   const UnsignedInteger d = getDimension();
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeSequentialConditionalQuantile(q, ordering); }
   if (isVinePrefix(ordering, order))
     return sequentialQuantilePrefix(q, dim, copulaCollection_, exchangeable_, d);
   if (dim == 2)
@@ -1007,7 +1396,9 @@ Point VineCopula::computeSequentialConditionalPDF(const Point & x, const Indices
   if (matrix_.getNbRows() == 0)
     return DistributionImplementation::computeSequentialConditionalPDF(x, ordering);
   const UnsignedInteger d = getDimension();
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try { order = getOrderFromMatrix(matrix_); }
+  catch (const InvalidArgumentException &) { return DistributionImplementation::computeSequentialConditionalPDF(x, ordering); }
   if (isVinePrefix(ordering, order))
     return sequentialPDFPrefix(x, dim, copulaCollection_, exchangeable_, d);
   if (dim == 2)
@@ -1036,7 +1427,16 @@ Point VineCopula::getRealization() const
   const UnsignedInteger d = getDimension();
   if (copulaCollection_.getSize() != d * (d - 1) / 2)
     throw InvalidArgumentException(HERE) << "VineCopula::getRealization: inconsistent pair-copula collection";
-  const std::vector<UnsignedInteger> order = getOrderFromMatrix(matrix_);
+  std::vector<UnsignedInteger> order;
+  try
+  {
+    order = getOrderFromMatrix(matrix_);
+  }
+  catch (const InvalidArgumentException &)
+  {
+    // General R-vine: sample by tree peeling propagation
+    return sampleGeneralRvine(matrix_, copulaCollection_, exchangeable_);
+  }
 
   // Generate independent uniforms
   Point w(d);
