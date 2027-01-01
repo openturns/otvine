@@ -32,15 +32,14 @@
 #include <openturns/SpecFunc.hxx>
 #include <openturns/DistFunc.hxx>
 #include <openturns/StudentCopula.hxx>
+#include <openturns/TBBImplementation.hxx>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <exception>
 #include <functional>
 #include <limits>
 #include <numeric>
-#include <thread>
 #include <utility>
 
 using namespace OT;
@@ -733,27 +732,12 @@ VineCopula VineCopulaFactory::buildAsVineCopula(const Sample & sample) const
     };
     std::vector<EdgeFit> levelEdges(selected.size());
     {
-      unsigned int nbThreads = std::thread::hardware_concurrency();
-      if (nbThreads == 0) nbThreads = 1;
-      nbThreads = std::min(nbThreads, static_cast<unsigned int>(selected.size()));
-      if (nbThreads <= 1)
-      {
-        for (UnsignedInteger e = 0; e < selected.size(); ++e)
-          levelEdges[e] = fitEdge(selected[e]);
-      }
-      else
-      {
-        std::atomic<UnsignedInteger> nextIndex(0);
-        std::vector<std::exception_ptr> errors(selected.size());
-        std::vector<std::thread> workers;
-        workers.reserve(nbThreads);
-        for (unsigned int t = 0; t < nbThreads; ++t)
-        {
-          workers.emplace_back([&]() {
-            while (true)
+      std::vector<std::exception_ptr> errors(selected.size());
+      TBBImplementation::ParallelFor(
+          0, static_cast<UnsignedInteger>(selected.size()),
+          [&](const TBBImplementation::BlockedRange<UnsignedInteger> & range) {
+            for (UnsignedInteger e = range.begin(); e < range.end(); ++e)
             {
-              const UnsignedInteger e = nextIndex.fetch_add(1);
-              if (e >= selected.size()) break;
               try
               {
                 levelEdges[e] = fitEdge(selected[e]);
@@ -764,11 +748,8 @@ VineCopula VineCopulaFactory::buildAsVineCopula(const Sample & sample) const
               }
             }
           });
-        }
-        for (std::thread & worker : workers) worker.join();
-        for (const std::exception_ptr & error : errors)
-          if (error) std::rethrow_exception(error);
-      }
+      for (const std::exception_ptr & error : errors)
+        if (error) std::rethrow_exception(error);
     }
     levels.push_back(levelEdges);
     prevEdges = std::move(levelEdges);
