@@ -2,6 +2,7 @@
 
 import csv
 import gzip
+import importlib.util
 import os
 
 import openturns as ot
@@ -243,5 +244,15 @@ if hasattr(otvine, "VinecopCopula"):
     for point in uniforms[:32]:
         ott.assert_almost_equal(fitted.computeLogPDF(point),
                                 reference.computeLogPDF(point), 1e-9, 1e-10)
+
+print("=== toPydot graph export ===")
+if importlib.util.find_spec("pydot") is not None:
+    graph = star.toPydot()
+    assert len(graph.get_nodes()) == 4
+    assert len(graph.get_edges()) == 6
+    assert any("A, B" in str(edge.get_label()) for edge in graph.get_edges())
+    assert any("Clayton" in str(edge.get_label()) for edge in graph.get_edges())
+else:
+    print("pydot not available: skipping")
 
 print("All tests passed!")
