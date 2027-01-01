@@ -52,6 +52,7 @@ public:
   VineCopula buildAsVineCopula(const OT::Sample & sample) const;
   VineCopula buildAsVineCopula() const;
   VineCopula buildDVine(const OT::Sample & sample) const;
+  VineCopula buildCVine(const OT::Sample & sample) const;
 
   /** String converter */
   OT::String __repr__() const override;

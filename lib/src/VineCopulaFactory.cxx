@@ -922,6 +922,153 @@ VineCopula VineCopulaFactory::buildDVine(const Sample & sample) const
   return VineCopula(varNamesOrDefault, graphEdges);
 }
 
+VineCopula VineCopulaFactory::buildCVine(const Sample & sample) const
+{
+  const UnsignedInteger dimension = sample.getDimension();
+  const UnsignedInteger size = sample.getSize();
+  if (dimension == 0)
+    throw InvalidArgumentException(HERE) << "VineCopulaFactory::build expected a sample of dimension >= 1";
+  const Description varNames = sample.getDescription();
+  Bool hasVarNames = varNames.getSize() == dimension;
+  for (UnsignedInteger i = 0; hasVarNames && i < dimension; ++i)
+    for (UnsignedInteger j = i + 1; j < dimension; ++j)
+      if (varNames[i] == varNames[j]) hasVarNames = false;
+  auto finish = [&](VineCopula result) {
+    if (hasVarNames) result.setDescription(varNames);
+    return result;
+  };
+
+  // Pseudo-observations: use the sample as-is when it already lies in
+  // [0, 1]^d (copula sample); otherwise rank-transform each column.
+  Bool inUnitCube = true;
+  for (UnsignedInteger i = 0; i < size && inUnitCube; ++i)
+    for (UnsignedInteger j = 0; j < dimension; ++j)
+      if (!(sample(i, j) >= 0.0 && sample(i, j) <= 1.0)) inUnitCube = false;
+  std::vector<std::vector<double>> rootPseudos(dimension, std::vector<double>(size));
+  if (inUnitCube)
+  {
+    for (UnsignedInteger j = 0; j < dimension; ++j)
+      for (UnsignedInteger i = 0; i < size; ++i)
+        rootPseudos[j][i] = clipPseudo(sample(i, j));
+  }
+  else
+  {
+    std::vector<UnsignedInteger> idx(size);
+    std::iota(idx.begin(), idx.end(), 0);
+    for (UnsignedInteger j = 0; j < dimension; ++j)
+    {
+      std::stable_sort(idx.begin(), idx.end(), [&](const UnsignedInteger a, const UnsignedInteger b) {
+        return sample(a, j) < sample(b, j);
+      });
+      for (UnsignedInteger pos = 0; pos < size; ++pos)
+        rootPseudos[j][idx[pos]] = clipPseudo(static_cast<Scalar>(pos + 1) / (static_cast<Scalar>(size) + 1.0));
+    }
+  }
+
+  const Description varNamesOrDefault = hasVarNames ? varNames : Description::BuildDefault(dimension, "X");
+
+  if (dimension == 1)
+  {
+    VineCopula result(1);
+    return finish(result);
+  }
+
+  // C-vine order: greedy by |Kendall's tau| of the root
+  // pseudo-observations. The centre maximises total dependence;
+  // each subsequent variable maximises total dependence with the
+  // already ordered ones.
+  std::vector<RankInfo> rootInfos;
+  rootInfos.reserve(dimension);
+  for (UnsignedInteger i = 0; i < dimension; ++i)
+    rootInfos.push_back(buildRankInfo(rootPseudos[i]));
+  std::vector<std::vector<double>> tauMatrix(dimension, std::vector<double>(dimension, 0.0));
+  for (UnsignedInteger i = 0; i < dimension; ++i)
+    for (UnsignedInteger j = i + 1; j < dimension; ++j)
+      tauMatrix[i][j] = tauMatrix[j][i] = std::abs(kendallTau(rootPseudos[i], rootPseudos[j], rootInfos[j]));
+  std::vector<UnsignedInteger> order;
+  {
+    UnsignedInteger center = 0;
+    double bestSum = -1.0;
+    for (UnsignedInteger i = 0; i < dimension; ++i)
+    {
+      double sum = 0.0;
+      for (UnsignedInteger j = 0; j < dimension; ++j)
+        sum += tauMatrix[i][j];
+      if (sum > bestSum)
+      {
+        bestSum = sum;
+        center = i;
+      }
+    }
+    order = {center};
+    std::vector<Bool> used(dimension, false);
+    used[center] = true;
+    while (order.size() < dimension)
+    {
+      UnsignedInteger bestVar = 0;
+      double bestWeight = -1.0;
+      for (UnsignedInteger v = 0; v < dimension; ++v)
+      {
+        if (used[v]) continue;
+        double weight = 0.0;
+        for (UnsignedInteger u : order)
+          weight += tauMatrix[u][v];
+        if (weight > bestWeight)
+        {
+          bestWeight = weight;
+          bestVar = v;
+        }
+      }
+      order.push_back(bestVar);
+      used[bestVar] = true;
+    }
+  }
+
+  // Sequential C-vine fitting: level L couples order[L] with
+  // order[L+1..] given order[0..L-1] (star centred on order[0]).
+  VineEdgeCollection graphEdges;
+  std::vector<EdgeFit> prevEdges;
+  for (UnsignedInteger level = 0; level + 1 < dimension; ++level)
+  {
+    std::vector<EdgeFit> levelEdges;
+    for (UnsignedInteger e = 0; e + 1 + level < dimension; ++e)
+    {
+      EdgeFit edge;
+      edge.conditioned = {order[level], order[level + e + 1]};
+      for (UnsignedInteger k = 0; k < level; ++k)
+        edge.conditioning.push_back(order[k]);
+      edge.end1 = level;
+      edge.end2 = level + e + 1;
+      if (level == 0)
+      {
+        edge.u = rootPseudos[order[0]];
+        edge.v = rootPseudos[order[e + 1]];
+      }
+      else
+      {
+        edge.u = prevEdges[0].condVgivenU;
+        edge.v = prevEdges[e + 1].condVgivenU;
+      }
+      const PairFit fit = selectBivariate(edge.u, edge.v, allowRotations_);
+      edge.base = fit.base;
+      edge.copula = fit.copula;
+      edge.rotation = fit.rotation;
+      if (level + 2 < dimension)
+        computeChildPseudos(edge);
+      VineEdge graphEdge;
+      graphEdge.first = varNamesOrDefault[edge.conditioned[0]];
+      graphEdge.second = varNamesOrDefault[edge.conditioned[1]];
+      for (UnsignedInteger var : edge.conditioning)
+        graphEdge.conditioning.add(varNamesOrDefault[var]);
+      graphEdge.copula = edge.copula;
+      graphEdges.add(graphEdge);
+      levelEdges.push_back(std::move(edge));
+    }
+    prevEdges = std::move(levelEdges);
+  }
+  return VineCopula(varNamesOrDefault, graphEdges);
+}
+
 Distribution VineCopulaFactory::build(const Sample & sample) const
 {
   return buildAsVineCopula(sample).clone();

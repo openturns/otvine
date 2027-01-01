@@ -76,6 +76,15 @@ for u in sample[:5]:
     ratio = distribution_dvine.computePDF(u) / trueCopula.computePDF(u)
     assert 0.5 < ratio < 2.0
 
+# C-vine variant
+distribution_cvine = factory.buildCVine(sample)
+print(distribution_cvine)
+assert distribution_cvine.getDimension() == 3
+assert distribution_cvine.getSample(10).getDimension() == 3
+for u in sample[:5]:
+    ratio = distribution_cvine.computePDF(u) / trueCopula.computePDF(u)
+    assert 0.5 < ratio < 2.0
+
 # Port of skfolio core fitting tests (independence, AIC selection,
 # 4D structure/score checks), adapted: copula samples as inputs,
 # factory rank-transforms when outside [0, 1].
