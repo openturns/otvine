@@ -24,6 +24,7 @@
 #include <openturns/SpecFunc.hxx>
 #include <openturns/RandomGenerator.hxx>
 #include <openturns/SobolSequence.hxx>
+#include <openturns/Uniform.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -466,6 +467,88 @@ VineEdgeCollection VineCopula::getEdges() const
     }
   }
   return edges;
+}
+
+Distribution VineCopula::getMarginal(const Indices & indices) const
+{
+  const UnsignedInteger dimension = getDimension();
+  if (!indices.check(dimension))
+    throw InvalidArgumentException(HERE) << "VineCopula::getMarginal: indices must contain distinct values within dimension";
+  const UnsignedInteger marginalDimension = indices.getSize();
+  // Fall back to the generic (numerical-integration) marginal unless
+  // the subset has an exact closed form in this vine. Closed forms:
+  // a single component (uniform), a first-tree pair (its edge
+  // copula), and sub-vines (closed under conditioning), whose
+  // marginal is the sub-vine with the same pair copulas.
+  if (marginalDimension == 0 || marginalDimension == dimension
+      || !indices.isIncreasing() || matrix_.getNbRows() == 0)
+    return DistributionImplementation::getMarginal(indices);
+  if (marginalDimension == 1)
+    return Uniform(0.0, 1.0);
+
+  std::vector<UnsignedInteger> order;
+  std::vector<std::vector<UnsignedInteger>> structArray;
+  decodeStructFromMatrix(matrix_, order, structArray);
+  const std::set<UnsignedInteger> subset(indices.begin(), indices.end());
+  if (marginalDimension == 2)
+  {
+    for (UnsignedInteger e = 0; e + 1 < dimension; ++e)
+    {
+      const UnsignedInteger a = order[e];
+      const UnsignedInteger b = structArray[0][e];
+      if (subset.count(a) && subset.count(b))
+      {
+        const Distribution & copula = copulaCollection_[arcIndex(0, e, dimension)];
+        if (a == indices[0]) return copula;
+        try
+        {
+          return transposedCopula(copula);
+        }
+        catch (const InvalidArgumentException &)
+        {
+          break;
+        }
+      }
+    }
+    return DistributionImplementation::getMarginal(indices);
+  }
+
+  VineEdgeCollection subEdges;
+  for (UnsignedInteger t = 0; t + 1 < dimension; ++t)
+  {
+    for (UnsignedInteger e = 0; e + 1 + t < dimension; ++e)
+    {
+      const UnsignedInteger a = order[e];
+      const UnsignedInteger b = structArray[t][e];
+      if (!subset.count(a) || !subset.count(b)) continue;
+      Bool closed = true;
+      for (UnsignedInteger k = 0; k < t; ++k)
+        if (!subset.count(structArray[k][e])) closed = false;
+      if (!closed) continue;
+      VineEdge edge;
+      edge.first = getComponentName(a);
+      edge.second = getComponentName(b);
+      for (UnsignedInteger k = 0; k < t; ++k)
+        edge.conditioning.add(getComponentName(structArray[k][e]));
+      edge.copula = copulaCollection_[arcIndex(t, e, dimension)];
+      subEdges.add(edge);
+    }
+  }
+  if (subEdges.getSize() == marginalDimension * (marginalDimension - 1) / 2)
+  {
+    Description subNames;
+    for (UnsignedInteger i = 0; i < marginalDimension; ++i)
+      subNames.add(getComponentName(indices[i]));
+    try
+    {
+      return VineCopula(subNames, subEdges);
+    }
+    catch (const InvalidArgumentException &)
+    {
+      // Not a valid sub-vine: fall through to the generic marginal
+    }
+  }
+  return DistributionImplementation::getMarginal(indices);
 }
 
 namespace

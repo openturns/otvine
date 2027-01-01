@@ -196,3 +196,25 @@ Examples
 [('A', 'B', []), ('B', 'C', []), ('A', 'C', ['B'])]
 )RAW"
 
+// ---------------------------------------------------------------------
+
+%feature("docstring") OTVINE::VineCopula::getMarginal
+R"RAW(Get the marginal distribution over a subset of components.
+
+When the subset induces a sub-vine (closed under conditioning),
+the marginal is the sub-vine with the same pair-copulas; for a
+pair joined by a first-tree edge it is that edge copula, and for
+a single component it is Uniform(0, 1). Otherwise the generic
+OpenTURNS marginal (numerical integration) is returned.
+
+Parameters
+----------
+indices : sequence of int
+    Increasing component indices.
+
+Returns
+-------
+marginal : :class:`~openturns.Distribution`
+    The marginal distribution.
+)RAW"
+

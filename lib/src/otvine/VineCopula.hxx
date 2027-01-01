@@ -166,6 +166,10 @@ public:
   /** Edges of the vine, by component names */
   VineEdgeCollection getEdges() const;
 
+  /** Marginal distribution over a subset of components */
+  using OT::DistributionImplementation::getMarginal;
+  OT::Distribution getMarginal(const OT::Indices & indices) const override;
+
   /** Accessor to the R-vine matrix */
   OT::Matrix getMatrix() const;
 

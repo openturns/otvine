@@ -255,4 +255,33 @@ if importlib.util.find_spec("pydot") is not None:
 else:
     print("pydot not available: skipping")
 
+print("=== getMarginal ===")
+abc = otvine.VineCopula(["A", "B", "C"])
+abc.addEdge("A", "B", [], ot.FrankCopula(3.0))
+abc.addEdge("B", "C", [], ot.GumbelCopula(2.0))
+abc.addEdge("A", "C", ["B"], ot.ClaytonCopula(1.5))
+# first-tree pair: exact edge copula
+ott.assert_almost_equal(abc.getMarginal([0, 1]).computePDF([0.3, 0.6]),
+                        ot.FrankCopula(3.0).computePDF([0.3, 0.6]), 1e-10, 1e-10)
+# single component: uniform
+ott.assert_almost_equal(abc.getMarginal([2]).computePDF([0.3]), 1.0, 1e-10, 1e-10)
+# non-sub-vine pair: numerical-integration marginal, not the
+# conditional Clayton copula (reference value by 1D quadrature)
+ott.assert_almost_equal(abc.getMarginal([0, 2]).computePDF([0.3, 0.8]),
+                        0.421728, 1e-2, 1e-3)
+# sub-vine of a 4D D-vine: same pair copulas as the 3-node vine
+dvine4 = otvine.VineCopula(["A", "B", "C", "D"])
+dvine4.addEdge("A", "B", [], ot.FrankCopula(3.0))
+dvine4.addEdge("B", "C", [], ot.GumbelCopula(2.0))
+dvine4.addEdge("C", "D", [], ot.FrankCopula(2.0))
+dvine4.addEdge("A", "C", ["B"], ot.ClaytonCopula(1.5))
+dvine4.addEdge("B", "D", ["C"], ot.GumbelCopula(1.5))
+dvine4.addEdge("A", "D", ["B", "C"], ot.ClaytonCopula(2.0))
+ott.assert_almost_equal(dvine4.getMarginal([0, 1, 2]).computePDF([0.3, 0.6, 0.8]),
+                        abc.computePDF([0.3, 0.6, 0.8]), 1e-10, 1e-10)
+with ott.assert_raises(TypeError):
+    abc.getMarginal([0, 3])  # out of bounds
+with ott.assert_raises(TypeError):
+    abc.getMarginal([1, 1])  # duplicate
+
 print("All tests passed!")
