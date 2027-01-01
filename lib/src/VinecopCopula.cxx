@@ -391,6 +391,8 @@ Sample VinecopCopula::getSample(const UnsignedInteger size) const
   for (UnsignedInteger i = 0; i < size; ++ i)
     for (UnsignedInteger j = 0; j < dimension; ++ j)
       result(i, j) = u(i, j);
+  result.setName(getName());
+  result.setDescription(getDescription());
   return result;
 }
 
