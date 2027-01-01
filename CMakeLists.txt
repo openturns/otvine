@@ -4,6 +4,7 @@ option (BUILD_PYTHON                 "Build the python module for the library"  
 option (USE_SPHINX                   "Use sphinx for documentation"                                          OFF)
 option (BUILD_SHARED_LIBS            "Build shared libraries"                                                ON)
 option (USE_VINECOPULIB              "Use vinecopulib library"                                               ON)
+option (USE_TBB                      "Use TBB for multi-threading"                                           ON)
 
 # By default, build in Release mode. Must appear before project() command
 set (CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
@@ -20,6 +21,16 @@ message (STATUS "Found OpenTURNS: ${OPENTURNS_ROOT_DIR} (found version \"${OPENT
 
 if (USE_VINECOPULIB)
   find_package (vinecopulib 1 CONFIG)
+endif ()
+if (USE_TBB)
+  find_package (TBB CONFIG)
+  if (TBB_FOUND)
+    message (STATUS "Found TBB: ${TBB_DIR} (found version ${TBB_VERSION})")
+    set (TBB_LIBRARIES TBB::tbb)
+  else ()
+    # fallback to our macro
+    find_package (TBB 2017)
+  endif ()
 endif ()
 if (vinecopulib_FOUND)
   set (OTVINE_HAVE_VINECOPULIB ON)
