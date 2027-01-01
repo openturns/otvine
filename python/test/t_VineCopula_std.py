@@ -285,6 +285,15 @@ dvine4.addEdge("B", "D", ["C"], ot.GumbelCopula(1.5))
 dvine4.addEdge("A", "D", ["B", "C"], ot.ClaytonCopula(2.0))
 ott.assert_almost_equal(dvine4.getMarginal([0, 1, 2]).computePDF([0.3, 0.6, 0.8]),
                         abc.computePDF([0.3, 0.6, 0.8]), 1e-10, 1e-10)
+# Sequential sampling consistency in dimension 4: Frank(3) pair
+# (A, B) must be stronger than Frank(2) pair (C, D), and the mean
+# log-density on own samples must be positive
+ot.RandomGenerator.SetSeed(0)
+dvine4_sample = dvine4.getSample(10000)
+tau4 = dvine4_sample.computeKendallTau()
+assert 0.25 < tau4[0, 1] < 0.37
+assert 0.16 < tau4[2, 3] < 0.27
+assert dvine4.computeLogPDF(dvine4_sample).computeMean()[0] > 0.0
 with ott.assert_raises(TypeError):
     abc.getMarginal([0, 3])  # out of bounds
 with ott.assert_raises(TypeError):
