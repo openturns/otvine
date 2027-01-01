@@ -63,6 +63,26 @@ copula : :class:`~otvine.VineCopula`
 
 // ---------------------------------------------------------------------
 
+%feature("docstring") OTVINE::VineCopulaFactory::buildCVine
+"Build a C-vine copula from a sample (C-vine variant of buildAsVineCopula).
+
+The C-vine centre and order are chosen greedily by Kendall's
+tau (centre of maximal total dependence first); the returned
+copula is a native VineCopula.
+
+Parameters
+----------
+sample : :class:`~openturns.Sample`
+    Sample from which the copula is estimated.
+
+Returns
+-------
+copula : :class:`~otvine.VineCopula`
+    The fitted C-vine copula.
+"
+
+// ---------------------------------------------------------------------
+
 %feature("docstring") OTVINE::VineCopulaFactory::setAllowRotations
 "Allowed rotations flag accessor.
 
