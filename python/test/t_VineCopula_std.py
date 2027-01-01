@@ -260,6 +260,12 @@ abc = otvine.VineCopula(["A", "B", "C"])
 abc.addEdge("A", "B", [], ot.FrankCopula(3.0))
 abc.addEdge("B", "C", [], ot.GumbelCopula(2.0))
 abc.addEdge("A", "C", ["B"], ot.ClaytonCopula(1.5))
+# getSample preserves the component names (and the factory then
+# preserves the sample description in the fitted vine)
+abc_sample = abc.getSample(10)
+assert list(abc_sample.getDescription()) == ["A", "B", "C"]
+abc_fitted = otvine.VineCopulaFactory().buildAsVineCopula(abc_sample)
+assert list(abc_fitted.getDescription()) == ["A", "B", "C"]
 # first-tree pair: exact edge copula
 ott.assert_almost_equal(abc.getMarginal([0, 1]).computePDF([0.3, 0.6]),
                         ot.FrankCopula(3.0).computePDF([0.3, 0.6]), 1e-10, 1e-10)

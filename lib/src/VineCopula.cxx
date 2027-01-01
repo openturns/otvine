@@ -1687,6 +1687,8 @@ Sample VineCopula::getSample(const UnsignedInteger size) const
   Sample result(size, getDimension());
   for (UnsignedInteger i = 0; i < size; ++i)
     result[i] = getRealization();
+  result.setName(getName());
+  result.setDescription(getDescription());
   return result;
 }
 
