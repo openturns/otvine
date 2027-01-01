@@ -14,6 +14,9 @@
 import sys, os
 import subprocess
 
+from packaging.version import Version
+import sphinx_gallery
+
 # If extensions (or modules to document with autodoc) are in another directory,
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
@@ -77,6 +80,10 @@ sphinx_gallery_conf = {
      'gallery_dirs': ['auto_examples'], # path to where to save gallery gen. output
      'show_signature': False,
 }
+
+if Version(sphinx_gallery.__version__) >= Version("0.18.0"):
+    # omit computation times from all gallery outputs
+    sphinx_gallery_conf["write_computation_times"] = False
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['_templates']
